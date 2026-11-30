@@ -2,23 +2,24 @@
  * GET /api/v1/mod/stats — Moderation Dashboard Statistics
  *
  * Returns aggregate stats for the moderation dashboard:
- *   - Total pending contributions
+ *   - Total pending contributions (including pending review batches)
  *   - Total flagged contributions
- *   - Contributions reviewed today / this week
+ *   - Items reviewed today / this week (contributions + review batches)
  *   - Average review time (from created_at to reviewed_at)
  *
  * Requires moderator or admin role.
  */
 
-import { and, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { corsHeaders } from "@/lib/api/cors";
 import { generateRequestId, withErrorHandling, withRequestId, withTiming } from "@/lib/api/middleware";
 import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
 import { getDb } from "@/lib/db/client";
-import { contributions } from "@/lib/db/schema";
+import { contributions, moderationActions } from "@/lib/db/schema";
 import { requireModerator } from "@/lib/mod/require-moderator";
+import { listReviewBatches } from "@/lib/mod/review-batches";
 
 // ---------------------------------------------------------------------------
 // GET handler
@@ -39,44 +40,86 @@ async function handleGet(_req: Request, ctx: RouteContext) {
   const weekStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - daysToMonday));
 
   // Run all stats queries in parallel
-  const [pendingResult, flaggedResult, reviewedTodayResult, reviewedWeekResult, avgReviewTimeResult] =
-    await Promise.all([
-      // Total pending contributions
-      db.select({ count: sql<number>`count(*)` }).from(contributions).where(eq(contributions.status, "pending")),
+  const [
+    pendingResult,
+    flaggedResult,
+    reviewedTodayResult,
+    reviewedWeekResult,
+    avgReviewTimeResult,
+    batchActionsTodayResult,
+    batchActionsWeekResult,
+    batches,
+  ] = await Promise.all([
+    // Total pending contributions
+    db.select({ count: sql<number>`count(*)` }).from(contributions).where(eq(contributions.status, "pending")),
 
-      // Total flagged contributions (pending + flagged)
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(contributions)
-        .where(and(eq(contributions.autoFlagged, true), eq(contributions.status, "pending"))),
+    // Total flagged contributions (pending + flagged)
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(contributions)
+      .where(and(eq(contributions.autoFlagged, true), eq(contributions.status, "pending"))),
 
-      // Contributions reviewed today
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(contributions)
-        .where(and(isNotNull(contributions.reviewedAt), gte(contributions.reviewedAt, todayStart))),
+    // Contributions reviewed today
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(contributions)
+      .where(and(isNotNull(contributions.reviewedAt), gte(contributions.reviewedAt, todayStart))),
 
-      // Contributions reviewed this week
-      db
-        .select({ count: sql<number>`count(*)` })
-        .from(contributions)
-        .where(and(isNotNull(contributions.reviewedAt), gte(contributions.reviewedAt, weekStart))),
+    // Contributions reviewed this week
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(contributions)
+      .where(and(isNotNull(contributions.reviewedAt), gte(contributions.reviewedAt, weekStart))),
 
-      // Average review time (only for reviewed contributions)
-      db
-        .select({
-          avgMs: sql<number>`
-          COALESCE(
-            AVG(
-              EXTRACT(EPOCH FROM (${contributions.reviewedAt} - ${contributions.createdAt})) * 1000
-            ),
-            0
-          )
-        `,
-        })
-        .from(contributions)
-        .where(isNotNull(contributions.reviewedAt)),
-    ]);
+    // Average review time (only for reviewed contributions)
+    db
+      .select({
+        avgMs: sql<number>`
+        COALESCE(
+          AVG(
+            EXTRACT(EPOCH FROM (${contributions.reviewedAt} - ${contributions.createdAt})) * 1000
+          ),
+          0
+        )
+      `,
+      })
+      .from(contributions)
+      .where(isNotNull(contributions.reviewedAt)),
+
+    // Batch actions today
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(moderationActions)
+      .where(
+        and(
+          eq(moderationActions.targetType, "batch"),
+          inArray(moderationActions.actionType, ["approve", "return"]),
+          gte(moderationActions.createdAt, todayStart)
+        )
+      ),
+
+    // Batch actions this week
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(moderationActions)
+      .where(
+        and(
+          eq(moderationActions.targetType, "batch"),
+          inArray(moderationActions.actionType, ["approve", "return"]),
+          gte(moderationActions.createdAt, weekStart)
+        )
+      ),
+
+    // Registered batches state
+    listReviewBatches(),
+  ]);
+
+  const pendingBatches = batches.filter((b) => b.status === "pending");
+  const pendingBatchesCount = pendingBatches.length;
+
+  const totalPending = Number(pendingResult[0].count) + pendingBatchesCount;
+  const totalReviewedToday = Number(reviewedTodayResult[0].count) + Number(batchActionsTodayResult[0]?.count ?? 0);
+  const totalReviewedThisWeek = Number(reviewedWeekResult[0].count) + Number(batchActionsWeekResult[0]?.count ?? 0);
 
   const avgReviewMs = Number(avgReviewTimeResult[0]?.avgMs ?? 0);
   const avgReviewHours = avgReviewMs > 0 ? Math.round((avgReviewMs / (1000 * 60 * 60)) * 100) / 100 : 0;
@@ -84,10 +127,12 @@ async function handleGet(_req: Request, ctx: RouteContext) {
   return jsonResponse(
     {
       data: {
-        pending_count: Number(pendingResult[0].count),
+        pending_count: totalPending,
+        pending_contributions_count: Number(pendingResult[0].count),
+        pending_batches_count: pendingBatchesCount,
         flagged_count: Number(flaggedResult[0].count),
-        reviewed_today: Number(reviewedTodayResult[0].count),
-        reviewed_this_week: Number(reviewedWeekResult[0].count),
+        reviewed_today: totalReviewedToday,
+        reviewed_this_week: totalReviewedThisWeek,
         average_review_time_ms: Math.round(avgReviewMs),
         average_review_time_hours: avgReviewHours,
         generated_at: now.toISOString(),

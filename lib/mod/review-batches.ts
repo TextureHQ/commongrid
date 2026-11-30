@@ -71,7 +71,7 @@ const BATCH_DEFINITIONS: Record<string, ReviewBatchDefinition> = {
     return {
       id: "review:utility-websites:2026-11",
       title: "Utility website corrections — November 2026 (Batch 1)",
-      description: "114 utility website domain and protocol corrections.",
+      description: "132 utility website domain and protocol corrections.",
       entityType: "utility",
       createdAt: "2026-11-19T00:00:00.000Z",
       dataFile: "data/utility-website-corrections/2026-11.json",
@@ -110,7 +110,7 @@ export async function getBatchById(id: string): Promise<ReviewBatch | null> {
 
   const [dbRow] = await getPooledDb().select().from(bulkOperations).where(eq(bulkOperations.idempotencyKey, id));
 
-  if (!dbRow || dbRow.status !== "completed") {
+  if (dbRow?.status !== "completed") {
     return {
       ...def,
       status: "pending",
@@ -148,19 +148,14 @@ export async function listReviewBatches(filter?: {
   const ids = Object.keys(BATCH_DEFINITIONS);
   if (ids.length === 0) return [];
 
-  const dbRows = await getPooledDb()
-    .select()
-    .from(bulkOperations)
-    .where(inArray(bulkOperations.idempotencyKey, ids));
+  const dbRows = await getPooledDb().select().from(bulkOperations).where(inArray(bulkOperations.idempotencyKey, ids));
 
   const dbMap = new Map(dbRows.map((r) => [r.idempotencyKey, r]));
 
   // Look up reviewer names
   const reviewerIds = Array.from(
     new Set(
-      dbRows
-        .map((r) => (r.result as BatchReceipt | undefined)?.reviewerId)
-        .filter((id): id is string => Boolean(id))
+      dbRows.map((r) => (r.result as BatchReceipt | undefined)?.reviewerId).filter((id): id is string => Boolean(id))
     )
   );
 
@@ -189,7 +184,7 @@ export async function listReviewBatches(filter?: {
       if (rawReceipt) {
         receipt = {
           ...rawReceipt,
-          reviewerName: rawReceipt.reviewerId ? reviewerMap.get(rawReceipt.reviewerId) ?? null : null,
+          reviewerName: rawReceipt.reviewerId ? (reviewerMap.get(rawReceipt.reviewerId) ?? null) : null,
           completedAt: dbRow.completedAt ? dbRow.completedAt.toISOString() : null,
         };
         status = receipt.decision === "approve" ? "approved" : "rejected";
