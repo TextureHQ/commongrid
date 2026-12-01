@@ -15,9 +15,8 @@
  *   Upserts into the `transmission_lines` Postgres table.
  */
 
-import { Pool } from "@neondatabase/serverless";
 import { sql } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/neon-serverless";
+import { getPooledDb } from "@/lib/db/client-pooled";
 import type { TransmissionLine, VoltageClass } from "../types/transmission-lines";
 
 const BASE_URL =
@@ -129,8 +128,8 @@ async function main() {
   if (!process.env.DATABASE_URL) {
     throw new Error("DATABASE_URL is required — the transmission-lines sync writes directly to Postgres");
   }
-  const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-  const db = drizzle(pool);
+  // The shared client supplies the WebSocket constructor Node 20 runners lack.
+  const db = getPooledDb();
 
   const allMetadata: TransmissionLine[] = [];
   /** Parallel array of GeoJSON geometry (LineString/MultiLineString) per metadata row, by index. */
@@ -280,7 +279,7 @@ async function main() {
   if (skippedGeom > 0) {
     console.warn(`   ⚠️  ${skippedGeom.toLocaleString()} rows had no geometry (inserted with NULL geometry).`);
   }
-  await pool.end();
+  await db.$client.end();
 
   // Voltage breakdown summary
   const byClass: Record<string, number> = {};
