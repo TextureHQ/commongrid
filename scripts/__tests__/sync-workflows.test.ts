@@ -22,6 +22,46 @@ function workflowText(file: string): string {
   return fs.readFileSync(file, "utf-8");
 }
 
+describe("scheduled sync workflows", () => {
+  it("finds the sync workflows to check", () => {
+    expect(syncWorkflows.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it.each(syncWorkflows)("%s only invokes scripts that exist", (file) => {
+    const text = workflowText(file);
+    // Matches `node scripts/x.mjs`, `npx tsx scripts/x.ts`, `bash scripts/x.sh`.
+    const refs = [...text.matchAll(/(?:node|npx tsx|tsx|bash)\s+(scripts\/[\w./-]+\.(?:mjs|ts|js|sh))/g)].map(
+      (m) => m[1]
+    );
+
+    const missing = refs.filter((rel) => !fs.existsSync(path.join(REPO_ROOT, rel)));
+    expect(missing, `${path.basename(file)} references missing script(s)`).toEqual([]);
+  });
+
+  it.each(syncWorkflows)("%s does not git add paths no workflow produces", (file) => {
+    const text = workflowText(file);
+    // public/data/*.json was deleted when list pages moved to server-driven
+    // hooks; staging it again would reintroduce the MODULE_NOT_FOUND-era paths.
+    expect(text).not.toMatch(/git add[^\n]*public\/data\/(?!territories)/);
+  });
+
+  it.each(syncWorkflows)("%s does not download release assets from a guessed /latest/download/ path", (file) => {
+    const text = workflowText(file);
+    // go-pmtiles (and most goreleaser projects) embed the version in the asset
+    // filename, so `/releases/latest/download/<name-without-version>` 404s. Piped
+    // into `tar -xz` under `curl -sL`, the 404 HTML surfaced as "gzip: stdin: not
+    // in gzip format" and failed sync-pricing-nodes on every run (CIR-1271).
+    // Comments are stripped so prose describing the old bug neither satisfies
+    // nor trips the assertion.
+    const code = text
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("#"))
+      .join("\n");
+    const badDownloads = [...code.matchAll(/releases\/latest\/download\/\S+/g)].map((m) => m[0]);
+    expect(badDownloads, `${path.basename(file)} guesses a versioned release asset name`).toEqual([]);
+  });
+});
+
 /**
  * Keys defined more than once in a single `env:` block. GitHub rejects such a
  * workflow file outright, so the job never starts and no run reports why.
@@ -49,47 +89,9 @@ function duplicateEnvKeys(text: string): string[] {
   return duplicates;
 }
 
-describe("scheduled sync workflows", () => {
-  it("finds the sync workflows to check", () => {
-    expect(syncWorkflows.length).toBeGreaterThanOrEqual(5);
-  });
-
-  it.each(syncWorkflows)("%s only invokes scripts that exist", (file) => {
-    const text = workflowText(file);
-    // Matches `node scripts/x.mjs`, `npx tsx scripts/x.ts`, `bash scripts/x.sh`.
-    const refs = [...text.matchAll(/(?:node|npx tsx|tsx|bash)\s+(scripts\/[\w./-]+\.(?:mjs|ts|js|sh))/g)].map(
-      (m) => m[1]
-    );
-
-    const missing = refs.filter((rel) => !fs.existsSync(path.join(REPO_ROOT, rel)));
-    expect(missing, `${path.basename(file)} references missing script(s)`).toEqual([]);
-  });
-
+describe("sync workflow env blocks", () => {
   it.each(syncWorkflows)("%s defines each env key once per block", (file) => {
     expect(duplicateEnvKeys(workflowText(file)), `${path.basename(file)} repeats env key(s)`).toEqual([]);
-  });
-
-  it.each(syncWorkflows)("%s does not git add paths no workflow produces", (file) => {
-    const text = workflowText(file);
-    // public/data/*.json was deleted when list pages moved to server-driven
-    // hooks; staging it again would reintroduce the MODULE_NOT_FOUND-era paths.
-    expect(text).not.toMatch(/git add[^\n]*public\/data\/(?!territories)/);
-  });
-
-  it.each(syncWorkflows)("%s does not download release assets from a guessed /latest/download/ path", (file) => {
-    const text = workflowText(file);
-    // go-pmtiles (and most goreleaser projects) embed the version in the asset
-    // filename, so `/releases/latest/download/<name-without-version>` 404s. Piped
-    // into `tar -xz` under `curl -sL`, the 404 HTML surfaced as "gzip: stdin: not
-    // in gzip format" and failed sync-pricing-nodes on every run (CIR-1271).
-    // Comments are stripped so prose describing the old bug neither satisfies
-    // nor trips the assertion.
-    const code = text
-      .split("\n")
-      .filter((line) => !line.trimStart().startsWith("#"))
-      .join("\n");
-    const badDownloads = [...code.matchAll(/releases\/latest\/download\/\S+/g)].map((m) => m[0]);
-    expect(badDownloads, `${path.basename(file)} guesses a versioned release asset name`).toEqual([]);
   });
 });
 
