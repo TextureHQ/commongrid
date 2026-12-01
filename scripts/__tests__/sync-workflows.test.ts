@@ -22,6 +22,33 @@ function workflowText(file: string): string {
   return fs.readFileSync(file, "utf-8");
 }
 
+/**
+ * Keys defined more than once in a single `env:` block. GitHub rejects such a
+ * workflow file outright, so the job never starts and no run reports why.
+ */
+function duplicateEnvKeys(text: string): string[] {
+  const duplicates: string[] = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const block = lines[i].match(/^(\s*)env:\s*$/);
+    if (!block) continue;
+    const keyIndent = block[1].length + 2;
+    const seen = new Set<string>();
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+      const indent = line.length - line.trimStart().length;
+      if (indent < keyIndent) break;
+      if (indent > keyIndent) continue;
+      const key = line.match(/^\s*([A-Za-z_][\w-]*):/)?.[1];
+      if (!key) continue;
+      if (seen.has(key)) duplicates.push(key);
+      seen.add(key);
+    }
+  }
+  return duplicates;
+}
+
 describe("scheduled sync workflows", () => {
   it("finds the sync workflows to check", () => {
     expect(syncWorkflows.length).toBeGreaterThanOrEqual(5);
@@ -36,6 +63,10 @@ describe("scheduled sync workflows", () => {
 
     const missing = refs.filter((rel) => !fs.existsSync(path.join(REPO_ROOT, rel)));
     expect(missing, `${path.basename(file)} references missing script(s)`).toEqual([]);
+  });
+
+  it.each(syncWorkflows)("%s defines each env key once per block", (file) => {
+    expect(duplicateEnvKeys(workflowText(file)), `${path.basename(file)} repeats env key(s)`).toEqual([]);
   });
 
   it.each(syncWorkflows)("%s does not git add paths no workflow produces", (file) => {
