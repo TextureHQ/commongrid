@@ -142,6 +142,23 @@ describe("POST /api/v1/contributions — entity resolution", () => {
     const json = (await res.json()) as { error?: { message?: string } };
     expect(json.error?.message).toContain("25 characters");
   });
+
+  it("rejects a new program submission without an Administrator Utility", async () => {
+    const res = await POST(
+      makeRequest(
+        baseBody({
+          change_type: "create",
+          entity_version: 0,
+          changes: { name: { old: null, new: "Unlinked Program" } },
+        })
+      ) as never
+    );
+
+    expect(res.status).toBe(400);
+    const json = (await res.json()) as { error?: { message?: string; details?: { field?: string } } };
+    expect(json.error?.message).toMatch(/Administrator Utility/i);
+    expect(mockInsert).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /api/v1/contributions — mandatory review", () => {
@@ -183,7 +200,10 @@ describe("POST /api/v1/contributions — mandatory review", () => {
           change_type: kind === "geometry" ? "update" : kind,
           changes:
             kind === "create"
-              ? { name: { new: "New program" } }
+              ? {
+                  name: { new: "New program" },
+                  organizations: { new: [{ entityId: "portland-general-electric-or-1", role: "ADMINISTRATOR" }] },
+                }
               : kind === "delete"
                 ? { _deletion: { reason: "duplicate" } }
                 : { website: { new: "https://example.com/corrected" } },
