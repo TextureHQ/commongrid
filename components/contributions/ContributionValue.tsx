@@ -2,6 +2,7 @@
 
 import { Badge } from "@texturehq/edges";
 import Link from "next/link";
+import type { ResolvedLinkedOrganization } from "@/lib/mod/contribution-review-utils";
 import {
   AssetTypeLabel,
   GridServiceLabel,
@@ -102,18 +103,48 @@ function EnumBadges({ field, values }: { field: string; values: string[] }) {
   );
 }
 
-function OrganizationList({ orgs }: { orgs: OrgLike[] }) {
+function OrganizationList({
+  orgs,
+  resolvedOrganizationsById,
+}: {
+  orgs: OrgLike[];
+  resolvedOrganizationsById?: Record<string, ResolvedLinkedOrganization>;
+}) {
   return (
     <ul className="space-y-1.5">
-      {orgs.map((org) => (
-        <li key={`${org.entityId}-${org.role}`} className="flex items-center gap-2">
-          <span className="text-sm text-text-body break-words">{org.entityId}</span>
-          <Badge size="sm" shape="pill" variant="info">
-            {ProgramOrganizationRoleLabel[org.role as keyof typeof ProgramOrganizationRoleLabel] ??
-              humanizeEnum(org.role)}
-          </Badge>
-        </li>
-      ))}
+      {orgs.map((org) => {
+        const resolved = resolvedOrganizationsById?.[org.entityId];
+        const roleLabel =
+          ProgramOrganizationRoleLabel[org.role as keyof typeof ProgramOrganizationRoleLabel] ?? humanizeEnum(org.role);
+
+        return (
+          <li key={`${org.entityId}-${org.role}`} className="flex items-center gap-2 flex-wrap">
+            {resolved?.resolved && resolved.href ? (
+              <Link
+                href={resolved.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-sm font-medium text-brand-primary underline break-words hover:opacity-80"
+              >
+                {resolved.name ?? org.entityId}
+              </Link>
+            ) : (
+              <span className="text-sm text-text-body break-words font-mono">{org.entityId}</span>
+            )}
+            <Badge size="sm" shape="pill" variant="info">
+              {roleLabel}
+            </Badge>
+            {resolved?.resolved && resolved.slug && (
+              <span className="text-xs text-text-muted font-mono">{resolved.slug}</span>
+            )}
+            {resolved && !resolved.resolved && (
+              <Badge size="sm" shape="pill" variant="warning">
+                Unresolved
+              </Badge>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -183,7 +214,15 @@ function KeyValueList({ record }: { record: Record<string, unknown> }) {
 // Public component
 // ---------------------------------------------------------------------------
 
-export function ContributionValue({ field, value }: { field: string; value: unknown }) {
+export function ContributionValue({
+  field,
+  value,
+  resolvedOrganizationsById,
+}: {
+  field: string;
+  value: unknown;
+  resolvedOrganizationsById?: Record<string, ResolvedLinkedOrganization>;
+}) {
   if (value === null || value === undefined) return <EmDash />;
 
   if (Array.isArray(value)) {
@@ -191,7 +230,7 @@ export function ContributionValue({ field, value }: { field: string; value: unkn
 
     // Organizations: objects with entityId + role.
     if (value.every(isOrgLike)) {
-      return <OrganizationList orgs={value} />;
+      return <OrganizationList orgs={value} resolvedOrganizationsById={resolvedOrganizationsById} />;
     }
 
     // Enum multi-select: array of strings.
