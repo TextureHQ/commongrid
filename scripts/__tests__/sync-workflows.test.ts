@@ -62,6 +62,39 @@ describe("scheduled sync workflows", () => {
   });
 });
 
+/**
+ * Keys defined more than once in a single `env:` block. GitHub rejects such a
+ * workflow file outright, so the job never starts and no run reports why.
+ */
+function duplicateEnvKeys(text: string): string[] {
+  const duplicates: string[] = [];
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const block = lines[i].match(/^(\s*)env:\s*$/);
+    if (!block) continue;
+    const keyIndent = block[1].length + 2;
+    const seen = new Set<string>();
+    for (let j = i + 1; j < lines.length; j++) {
+      const line = lines[j];
+      if (line.trim() === "" || line.trimStart().startsWith("#")) continue;
+      const indent = line.length - line.trimStart().length;
+      if (indent < keyIndent) break;
+      if (indent > keyIndent) continue;
+      const key = line.match(/^\s*([A-Za-z_][\w-]*):/)?.[1];
+      if (!key) continue;
+      if (seen.has(key)) duplicates.push(key);
+      seen.add(key);
+    }
+  }
+  return duplicates;
+}
+
+describe("sync workflow env blocks", () => {
+  it.each(syncWorkflows)("%s defines each env key once per block", (file) => {
+    expect(duplicateEnvKeys(workflowText(file)), `${path.basename(file)} repeats env key(s)`).toEqual([]);
+  });
+});
+
 describe("sync-failure-alert.yml", () => {
   const alertFile = path.join(WORKFLOW_DIR, "sync-failure-alert.yml");
   const alertText = fs.readFileSync(alertFile, "utf-8");
