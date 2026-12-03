@@ -209,6 +209,20 @@ describe("parseReliabilitySheet", () => {
     sheet[0] = sheet[0].map((cell) => (cell === "Other Standard" ? null : cell));
     expect(() => parseReliabilitySheet(sheet)).toThrow("missing its other column");
   });
+
+  it.each(["2013", "2019", "2021"] as const)("fails when a column is inserted inside a block (%s layout)", (layout) => {
+    const sheet = makeSheet(layout, [{ year: 2021, id: 84, state: "VA", ieee: IEEE_VALUES }]);
+    const ieeeStart = sheet[0].indexOf("IEEE Standard");
+    for (const row of sheet) row.splice(ieeeStart + 3, 0, "New Column");
+    expect(() => parseReliabilitySheet(sheet)).toThrow('ieee column 4 is "New Column"');
+  });
+
+  it("fails when a column is inserted inside the other block", () => {
+    const sheet = makeSheet("2021", [{ year: 2021, id: 84, state: "VA", other: OTHER_VALUES }]);
+    const otherStart = sheet[0].indexOf("Other Standard");
+    for (const row of sheet) row.splice(otherStart + 6, 0, "New Column");
+    expect(() => parseReliabilitySheet(sheet)).toThrow('other column 7 is "New Column"');
+  });
 });
 
 describe("parseReliabilityWorkbook", () => {

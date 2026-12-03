@@ -55,6 +55,40 @@ function findColumn(row: unknown[], label: string): number {
   return row.findIndex((cell) => cellText(cell).toLowerCase() === label);
 }
 
+/** What each column's header starts with, in block order. The wording after it varies by release. */
+const INDEX_COLUMNS = ["saidi", "saifi", "caidi"];
+const BLOCK_COLUMNS = {
+  ieee: [
+    ...INDEX_COLUMNS,
+    ...INDEX_COLUMNS,
+    ...INDEX_COLUMNS,
+    "number of customers",
+    "highest dist",
+    "outages recorded",
+  ],
+  other: [
+    ...INDEX_COLUMNS,
+    ...INDEX_COLUMNS,
+    "number of customers",
+    "inactive accounts",
+    "momentary",
+    "highest dist",
+    "outages recorded",
+  ],
+};
+
+/** Fails when a block's columns are not in the order the parser reads them by. */
+function assertBlockColumns(header: unknown[], start: number, standard: keyof typeof BLOCK_COLUMNS): void {
+  BLOCK_COLUMNS[standard].forEach((expected, offset) => {
+    const actual = cellText(header[start + offset]);
+    if (!actual.toLowerCase().startsWith(expected)) {
+      throw new Error(
+        `Reliability sheet ${standard} column ${offset + 1} is "${actual}", expected it to start with "${expected}"`
+      );
+    }
+  });
+}
+
 /**
  * Reads one sheet of a Reliability workbook. Returns no rows for sheets that
  * are not per-utility (State Totals).
@@ -63,7 +97,8 @@ function findColumn(row: unknown[], label: string): number {
  * row; 2019 has a Short Form column), so columns are located from the header
  * labels: the utility columns by name, and each standard's block by the
  * "IEEE Standard" / "Other Standard" band above it. The order of columns
- * inside a block is the same in every release.
+ * inside a block is the same in every release and is checked against the
+ * header before any row is read.
  */
 export function parseReliabilitySheet(rows: unknown[][]): ReliabilityRow[] {
   const headerIndex = rows.findIndex((row) => findColumn(row, "utility number") !== -1);
@@ -89,6 +124,8 @@ export function parseReliabilitySheet(rows: unknown[][]): ReliabilityRow[] {
   for (const [name, column] of Object.entries(columns)) {
     if (column === -1) throw new Error(`Reliability sheet is missing its ${name} column`);
   }
+  assertBlockColumns(header, columns.ieee, "ieee");
+  assertBlockColumns(header, columns.other, "other");
 
   const result: ReliabilityRow[] = [];
   for (const row of rows.slice(headerIndex + 1)) {
@@ -205,7 +242,10 @@ export async function fetchAllReliabilityRows(
   for (let year = FIRST_DATA_YEAR; year <= currentYear; year += 1) {
     const workbook = await fetchReliabilityWorkbook(year, fetchImpl);
     if (!workbook) {
-      if (year >= currentYear - 1) break;
+      if (year >= currentYear - 1) {
+        console.log(`  ${year}: not published, stopping at ${year - 1}`);
+        break;
+      }
       throw new Error(`EIA-861 ${year} could not be downloaded`);
     }
     const yearRows = parseReliabilityWorkbook(workbook);
