@@ -138,3 +138,5 @@ export type { UserInsert, UserSelect } from "./users";
 export { users } from "./users";
 export type { UtilityInsert, UtilitySelect } from "./utilities";
 export { utilities } from "./utilities";
+export type { UtilityReliabilityInsert, UtilityReliabilitySelect } from "./utility-reliability";
+export { utilityReliability } from "./utility-reliability";

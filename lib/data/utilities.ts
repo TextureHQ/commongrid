@@ -14,6 +14,7 @@
  * useUtilityNames) that hit /api/v1/utilities instead.
  */
 
+import type { UtilityReliabilitySelect } from "@/lib/db/schema";
 import type { Utility, UtilitySegment, UtilityStatus } from "@/types/entities";
 
 // ---------------------------------------------------------------------------
@@ -156,4 +157,51 @@ export async function getUtilityNameMap(): Promise<Map<string, string>> {
     map.set(r.id, r.name);
   }
   return map;
+}
+
+/** One utility × state × year × reporting standard row of EIA-861 reliability indices. */
+export type UtilityReliabilityRecord = Omit<UtilityReliabilitySelect, "eiaId" | "createdAt" | "updatedAt">;
+
+/**
+ * Load the EIA-861 reliability history for a utility slug, newest year first.
+ * Returns null when the utility does not exist; empty `reliability` when it
+ * has never reported the schedule.
+ */
+export async function loadUtilityReliabilityBySlug(
+  slug: string
+): Promise<{ utilityId: string; reliability: UtilityReliabilityRecord[] } | null> {
+  const { getDb } = await import("@/lib/db/client");
+  const { utilities, utilityReliability } = await import("@/lib/db/schema");
+  const { and, asc, desc, eq, getTableColumns, isNull } = await import("drizzle-orm");
+
+  const db = getDb();
+
+  const utilityRows = await db
+    .select({ id: utilities.id, eiaId: utilities.eiaId })
+    .from(utilities)
+    .where(and(eq(utilities.slug, slug), isNull(utilities.deletedAt)))
+    .limit(1);
+
+  if (utilityRows.length === 0) {
+    return null;
+  }
+
+  const { id: utilityId, eiaId } = utilityRows[0];
+  if (!eiaId) {
+    return { utilityId, reliability: [] };
+  }
+
+  const {
+    eiaId: _eiaId,
+    createdAt: _createdAt,
+    updatedAt: _updatedAt,
+    ...columns
+  } = getTableColumns(utilityReliability);
+  const reliability = await db
+    .select(columns)
+    .from(utilityReliability)
+    .where(eq(utilityReliability.eiaId, eiaId))
+    .orderBy(desc(utilityReliability.dataYear), asc(utilityReliability.state), asc(utilityReliability.standard));
+
+  return { utilityId, reliability };
 }
