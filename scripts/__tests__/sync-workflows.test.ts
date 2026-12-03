@@ -121,6 +121,22 @@ describe("sync-failure-alert.yml", () => {
   });
 });
 
+describe("sync workflow database access", () => {
+  it.each(syncWorkflows)("%s passes DATABASE_URL to every step whose script requires it", (file) => {
+    // A step only sees the secrets its own env block names. A script that
+    // publishes to Postgres exits with "DATABASE_URL is required" without it.
+    const steps = workflowText(file).split(/^ {6}- /m);
+    const missing = steps.flatMap((step) => {
+      const scripts = [...step.matchAll(/(?:npx tsx|tsx)\s+(scripts\/[\w./-]+\.ts)/g)].map((m) => m[1]);
+      const needsDb = scripts.filter((rel) =>
+        fs.readFileSync(path.join(REPO_ROOT, rel), "utf-8").includes("DATABASE_URL is required")
+      );
+      return /DATABASE_URL:\s*\$\{\{\s*secrets\.DATABASE_URL\s*\}\}/.test(step) ? [] : needsDb;
+    });
+    expect(missing, `${path.basename(file)} runs script(s) without DATABASE_URL`).toEqual([]);
+  });
+});
+
 describe("build-tiles.sh", () => {
   const script = path.join(REPO_ROOT, "scripts/build-tiles.sh");
   const text = fs.readFileSync(script, "utf-8");
