@@ -45,6 +45,32 @@ const OTHER_HEADERS = [
   "Outages Recorded Automatically",
 ];
 
+/** From 2021 the headers carry units and the with/without-MED wording moves to a row above them. */
+const IEEE_HEADERS_2021 = [
+  "SAIDI (minutes per year)",
+  "SAIFI (times per year)",
+  "CAIDI (minutes per interruption)",
+  "SAIDI (minutes per year)",
+  "SAIFI (times per year)",
+  "CAIDI (minutes per interruption)",
+  "SAIDI (minutes per year)",
+  "SAIFI (times per year)",
+  "CAIDI (minutes per interruption)",
+  ...IEEE_HEADERS.slice(9),
+];
+const OTHER_HEADERS_2021 = [
+  "SAIDI (minutes per year)",
+  "SAIFI (times per year)",
+  "CAIDI With MED",
+  "SAIDI (minutes per year)",
+  "SAIFI (times per year)",
+  "CAIDI Without MED",
+  ...OTHER_HEADERS.slice(6),
+];
+const WITH_MED = "All Events (With Major Event Days)";
+const WITHOUT_MED = "Without Major Event Days";
+const LOSS_OF_SUPPLY = "Loss of Supply Removed (With Major Event Days)";
+
 /** Builds a sheet in one of the three layouts EIA has published. */
 function makeSheet(
   layout: "2013" | "2019" | "2021",
@@ -58,9 +84,27 @@ function makeSheet(
     ["Utility Characteristics", ...pad(lead.length - 1), "IEEE Standard", ...pad(11), "Other Standard", ...pad(10)],
   ];
   if (layout === "2021") {
-    sheet.push(["", ...pad(lead.length - 1), "All Events (With Major Event Days)", ...pad(22)]);
+    sheet.push([
+      ...pad(lead.length),
+      WITH_MED,
+      ...pad(2),
+      WITHOUT_MED,
+      ...pad(2),
+      LOSS_OF_SUPPLY,
+      ...pad(2),
+      ".",
+      ...pad(2),
+      WITH_MED,
+      ...pad(2),
+      WITHOUT_MED,
+      ...pad(2),
+      ".",
+      ...pad(4),
+    ]);
+    sheet.push([...lead, ...IEEE_HEADERS_2021, ...OTHER_HEADERS_2021]);
+  } else {
+    sheet.push([...lead, ...IEEE_HEADERS, ...OTHER_HEADERS]);
   }
-  sheet.push([...lead, ...IEEE_HEADERS, ...OTHER_HEADERS]);
   for (const row of dataRows) {
     const leadCells: unknown[] = [row.year, row.id, "Test Utility", row.state, "Cooperative"];
     if (layout === "2019") leadCells.push("N");
@@ -215,6 +259,16 @@ describe("parseReliabilitySheet", () => {
     const ieeeStart = sheet[0].indexOf("IEEE Standard");
     for (const row of sheet) row.splice(ieeeStart + 3, 0, "New Column");
     expect(() => parseReliabilitySheet(sheet)).toThrow('ieee column 4 is "New Column"');
+  });
+
+  it.each(["2013", "2019", "2021"] as const)("fails when two index groups swap places (%s layout)", (layout) => {
+    const sheet = makeSheet(layout, [{ year: 2021, id: 84, state: "VA", ieee: IEEE_VALUES }]);
+    const ieeeStart = sheet[0].indexOf("IEEE Standard");
+    for (const row of sheet.slice(1)) {
+      const withoutMed = row.splice(ieeeStart + 3, 3);
+      row.splice(ieeeStart, 0, ...withoutMed);
+    }
+    expect(() => parseReliabilitySheet(sheet)).toThrow("ieee column 1 is not labelled as with MED");
   });
 
   it("fails when a column is inserted inside the other block", () => {

@@ -77,13 +77,46 @@ const BLOCK_COLUMNS = {
   ],
 };
 
+/** Which figures each group of three index columns holds, in block order. */
+const INDEX_GROUPS = {
+  ieee: ["with MED", "without MED", "loss of supply removed"],
+  other: ["with MED", "without MED"],
+};
+
+/**
+ * The group a column's labels describe. Releases through 2020 name it in the
+ * header ("SAIDI With MED Minus LOS"); later ones in a row above the header
+ * ("Loss of Supply Removed (With Major Event Days)").
+ */
+function indexGroup(labels: string): string | null {
+  const text = labels.toLowerCase();
+  if (text.includes("without")) return "without MED";
+  if (/\blos/.test(text)) return "loss of supply removed";
+  if (text.includes("with")) return "with MED";
+  return null;
+}
+
 /** Fails when a block's columns are not in the order the parser reads them by. */
-function assertBlockColumns(header: unknown[], start: number, standard: keyof typeof BLOCK_COLUMNS): void {
+function assertBlockColumns(
+  bands: unknown[][],
+  header: unknown[],
+  start: number,
+  standard: keyof typeof BLOCK_COLUMNS
+): void {
   BLOCK_COLUMNS[standard].forEach((expected, offset) => {
     const actual = cellText(header[start + offset]);
     if (!actual.toLowerCase().startsWith(expected)) {
       throw new Error(
         `Reliability sheet ${standard} column ${offset + 1} is "${actual}", expected it to start with "${expected}"`
+      );
+    }
+  });
+  INDEX_GROUPS[standard].forEach((expected, group) => {
+    const column = start + group * INDEX_COLUMNS.length;
+    const labels = [...bands, header].map((row) => cellText(row[column])).join(" ");
+    if (indexGroup(labels) !== expected) {
+      throw new Error(
+        `Reliability sheet ${standard} column ${group * INDEX_COLUMNS.length + 1} is not labelled as ${expected}`
       );
     }
   });
@@ -124,8 +157,8 @@ export function parseReliabilitySheet(rows: unknown[][]): ReliabilityRow[] {
   for (const [name, column] of Object.entries(columns)) {
     if (column === -1) throw new Error(`Reliability sheet is missing its ${name} column`);
   }
-  assertBlockColumns(header, columns.ieee, "ieee");
-  assertBlockColumns(header, columns.other, "other");
+  assertBlockColumns(bands, header, columns.ieee, "ieee");
+  assertBlockColumns(bands, header, columns.other, "other");
 
   const result: ReliabilityRow[] = [];
   for (const row of rows.slice(headerIndex + 1)) {
