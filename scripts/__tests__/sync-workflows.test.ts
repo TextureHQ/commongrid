@@ -38,6 +38,20 @@ describe("scheduled sync workflows", () => {
     expect(missing, `${path.basename(file)} references missing script(s)`).toEqual([]);
   });
 
+  it.each(syncWorkflows)("%s runs scripts that open pooled connections through the shared client", (file) => {
+    const text = workflowText(file);
+    // Node 20 runners have no global WebSocket. A script that builds its own
+    // Neon Pool skips the constructor lib/db/client-pooled.ts supplies and
+    // fails on its first query.
+    const refs = [...text.matchAll(/(?:npx tsx|tsx)\s+(scripts\/[\w./-]+\.ts)/g)].map((m) => m[1]);
+    const ownPool = refs.filter((rel) =>
+      /import\s*\{[^}]*\bPool\b[^}]*\}\s*from\s*"@neondatabase\/serverless"/.test(
+        fs.readFileSync(path.join(REPO_ROOT, rel), "utf-8")
+      )
+    );
+    expect(ownPool, `${path.basename(file)} runs script(s) with their own Neon Pool`).toEqual([]);
+  });
+
   it.each(syncWorkflows)("%s does not git add paths no workflow produces", (file) => {
     const text = workflowText(file);
     // public/data/*.json was deleted when list pages moved to server-driven
