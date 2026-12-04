@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertPlausibleStationCount, DEFAULT_BASE_URL, MIN_EXPECTED_STATIONS } from "../sync-ev-charging";
+import { assertPlausibleStationCount, DEFAULT_BASE_URL, MIN_EXPECTED_STATIONS, stationSlug } from "../sync-ev-charging";
 
 describe("AFDC endpoint host", () => {
   // NREL retired the nrel.gov zone; developer.nrel.gov no longer resolves from
@@ -40,5 +40,28 @@ describe("assertPlausibleStationCount", () => {
 
   it("passes on first-ever run when no existing file can be read", () => {
     expect(() => assertPlausibleStationCount(89_541, "x", existing(null))).not.toThrow();
+  });
+});
+
+describe("stationSlug", () => {
+  const base = "125-high-st-p5-station-1-boston-ma";
+
+  it("gives the first station in a batch the base slug", () => {
+    expect(stationSlug(base, 465967, true, new Map(), new Set())).toBe(base);
+  });
+
+  it("suffixes later stations in the batch that share a base slug", () => {
+    const seen = new Map<string, number>();
+    stationSlug(base, 1, true, seen, new Set());
+    expect(stationSlug(base, 2, true, seen, new Set())).toBe(`${base}-2`);
+  });
+
+  it("suffixes a new station whose base slug a stored row already holds", () => {
+    // AFDC re-listed the site as 465967 while ev-451599 still holds the slug.
+    expect(stationSlug(base, 465967, true, new Map(), new Set([base]))).toBe(`${base}-465967`);
+  });
+
+  it("leaves an existing station on the base slug it already holds", () => {
+    expect(stationSlug(base, 451599, false, new Map(), new Set([base]))).toBe(base);
   });
 });

@@ -45,6 +45,25 @@ function buildSlug(name: string, city: string, state: string): string {
   return parts.join("-");
 }
 
+/**
+ * Slug for one station in a sync batch. A slug is written once, on create, and
+ * is unique across ev_stations, so a new station cannot take one that a stored
+ * row holds or that an earlier station in the batch took. AFDC re-lists a site
+ * under a new id with the same name and city, while the old row stays stored.
+ */
+export function stationSlug(
+  baseSlug: string,
+  afdcId: number,
+  isNew: boolean,
+  slugsSeen: Map<string, number>,
+  storedSlugs: ReadonlySet<string>
+): string {
+  const count = slugsSeen.get(baseSlug) ?? 0;
+  slugsSeen.set(baseSlug, count + 1);
+  const taken = count > 0 || (isNew && storedSlugs.has(baseSlug));
+  return taken ? `${baseSlug}-${afdcId}` : baseSlug;
+}
+
 interface AFDCStation {
   id: number;
   station_name: string;
@@ -153,15 +172,16 @@ async function main() {
   // ── 2. Transform and normalize ───────────────────────────────────────────
   console.log("\n2. Transforming station data...");
 
+  const existingRows = await db.select({ id: evStations.id, slug: evStations.slug }).from(evStations);
+  const existingIds = new Set(existingRows.map((row) => row.id));
+  const storedSlugs = new Set(existingRows.map((row) => row.slug));
   const slugsSeen = new Map<string, number>();
 
   const stations = allStations
     .filter((s) => s.latitude != null && s.longitude != null)
     .map((s) => {
       const baseSlug = buildSlug(s.station_name || "unknown", s.city || "", s.state || "");
-      const count = slugsSeen.get(baseSlug) ?? 0;
-      slugsSeen.set(baseSlug, count + 1);
-      const slug = count === 0 ? baseSlug : `${baseSlug}-${s.id}`;
+      const slug = stationSlug(baseSlug, s.id, !existingIds.has(`ev-${s.id}`), slugsSeen, storedSlugs);
 
       return {
         id: `ev-${s.id}`,
@@ -208,9 +228,6 @@ async function main() {
 
   // ── 5. Publish to Postgres via the protected sync writer ────────────────
   console.log("\n4. Publishing to Postgres...");
-
-  const existingRows = await db.select({ id: evStations.id }).from(evStations);
-  const existingIds = new Set(existingRows.map((row) => row.id));
 
   const records = toSyncRecords(stations, existingIds, null);
   const report = await applySync(records, {
