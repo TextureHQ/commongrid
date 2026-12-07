@@ -24,6 +24,7 @@ import { users } from "@/lib/db/schema/users";
 import { isKnockConfigured } from "@/lib/knock/client";
 import { triggerContributionSubmitted, triggerModNewContribution } from "@/lib/knock/workflows";
 import { EDIT_SUMMARY_MIN_LENGTH, getEntityTable } from "@/lib/mod/apply-contribution";
+import { normalizeOrganizationRefs } from "@/lib/mod/contribution-review-utils";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -276,6 +277,18 @@ async function handlePost(req: Request, ctx: RouteContext) {
       // Flat format: look up old value from entity if available
       const oldValue = entity ? (entity[key] ?? null) : null;
       normalizedChanges[key] = { old: oldValue, new: value };
+    }
+  }
+
+  // Every new program must be associated with an administering utility or grid operator.
+  if (isCreate && entity_type === "program") {
+    const orgs = normalizeOrganizationRefs(normalizedChanges.organizations?.new);
+    if (!orgs.some((o) => o.role === "ADMINISTRATOR")) {
+      throw new ApiError(
+        "VALIDATION_ERROR",
+        "An Administrator Utility (organizations with role ADMINISTRATOR) is required when creating a program.",
+        { field: "organizations" }
+      );
     }
   }
 

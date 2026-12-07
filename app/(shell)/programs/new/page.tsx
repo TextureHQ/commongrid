@@ -34,8 +34,9 @@ function CreateProgramForm() {
   const [isLoadingFields, setIsLoadingFields] = useState(true);
   const [fieldsError, setFieldsError] = useState<string | null>(null);
 
-  // Utility association (not part of editable-fields since it's a complex type)
+  // Utility association (required for all programs)
   const [adminUtilitySlug, setAdminUtilitySlug] = useState(initialUtilitySlug);
+  const [utilityTouched, setUtilityTouched] = useState(false);
 
   /**
    * The picker labels its selection from its own option list, so a slug arriving
@@ -100,7 +101,7 @@ function CreateProgramForm() {
     }
   }, [formValues.name]);
 
-  // Duplicate check when name changes (debounced)
+  // Duplicate check when name or administrator utility changes (debounced)
   useEffect(() => {
     const name = formValues.name;
     if (!name || typeof name !== "string" || name.trim().length < 3) {
@@ -110,13 +111,22 @@ function CreateProgramForm() {
 
     const timer = setTimeout(async () => {
       try {
-        const res = await fetch(`/api/v1/programs?q=${encodeURIComponent(name.trim())}&limit=5`);
+        const params = new URLSearchParams({
+          search: name.trim(),
+          limit: "5",
+        });
+        if (adminUtilitySlug.trim()) {
+          params.set("organization", adminUtilitySlug.trim());
+        }
+        const res = await fetch(`/api/v1/programs?${params.toString()}`);
         if (res.ok) {
           const json = await res.json();
-          const matches = json.data?.filter((p: { name: string }) => p.name.toLowerCase().includes(name.toLowerCase()));
+          const matches = json.data?.filter((p: { name: string }) =>
+            p.name.toLowerCase().includes(name.trim().toLowerCase())
+          );
           if (matches && matches.length > 0) {
             setDuplicateWarning(
-              `A program named "${matches[0].name}" already exists. Did you mean to edit it instead?`
+              `A program named "${matches[0].name}" already exists${adminUtilitySlug ? " for this utility" : ""}. Did you mean to edit it instead?`
             );
           } else {
             setDuplicateWarning(null);
@@ -129,7 +139,7 @@ function CreateProgramForm() {
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [formValues.name]);
+  }, [formValues.name, adminUtilitySlug]);
 
   const handleFieldChange = (fieldName: string, value: unknown) => {
     setFormValues((prev) => ({ ...prev, [fieldName]: value }));
@@ -146,10 +156,13 @@ function CreateProgramForm() {
     return result;
   }, [formValues]);
 
-  const hasRequiredFields = !!formValues.name;
+  const hasName = typeof formValues.name === "string" && formValues.name.trim().length > 0;
+  const hasAdminUtility = adminUtilitySlug.trim().length > 0;
+  const hasRequiredFields = hasName && hasAdminUtility;
   const canSubmit = hasRequiredFields && editSummary.trim().length >= 25 && !isSubmitting;
 
   const handleSubmit = async () => {
+    setUtilityTouched(true);
     if (!canSubmit) return;
 
     try {
@@ -163,9 +176,7 @@ function CreateProgramForm() {
         change_type: "create",
         changes: {
           ...changes,
-          ...(adminUtilitySlug
-            ? { organizations: { old: null, new: [{ entityId: adminUtilitySlug, role: "ADMINISTRATOR" }] } }
-            : {}),
+          organizations: { old: null, new: [{ entityId: adminUtilitySlug.trim(), role: "ADMINISTRATOR" }] },
         },
         edit_summary: editSummary.trim(),
         source_type: sourceType,
@@ -276,17 +287,26 @@ function CreateProgramForm() {
                 </div>
               )}
 
-              {/* Form Fields */}
-              <EntityFormFields fields={fields} formValues={formValues} onChange={handleFieldChange} mode="create" />
-
-              {/* Utility Association */}
+              {/* Utility Association (required) */}
               <UtilityAutocomplete
                 label="Administrator Utility"
-                description="The utility that administers this demand-response or rebate program."
+                description="Required. The utility that administers this demand-response or rebate program."
                 value={adminUtilitySlug}
-                onChange={setAdminUtilitySlug}
+                onChange={(slug) => {
+                  setUtilityTouched(true);
+                  setAdminUtilitySlug(slug);
+                }}
+                isRequired
+                errorMessage={
+                  utilityTouched && !hasAdminUtility
+                    ? "Select an administering utility to link this program."
+                    : undefined
+                }
                 seedOptions={utilitySeedOptions}
               />
+
+              {/* Form Fields */}
+              <EntityFormFields fields={fields} formValues={formValues} onChange={handleFieldChange} mode="create" />
 
               {/* Source Citation */}
               <SourceCitationFields
