@@ -16,6 +16,7 @@ import { requireCurrentUser } from "@/lib/auth";
 import { getDb } from "@/lib/db/client";
 import { communityEditableFields, contributions } from "@/lib/db/schema";
 import { addContributionContext } from "@/lib/mod/contribution-context";
+import { buildContributionReviewContext } from "@/lib/mod/contribution-review-context";
 
 // ---------------------------------------------------------------------------
 // Allowed source types (same as in the main route)
@@ -96,8 +97,21 @@ async function handleGet(_req: Request, ctx: RouteContext) {
     throw new ApiError("NOT_FOUND", `Contribution ${id} not found.`);
   }
 
-  const [data] = await addContributionContext([contribution]);
-  return jsonResponse({ data }, 200, { ...corsHeaders(), "X-Request-Id": ctx.requestId });
+  const [[withEntityContext], reviewContext] = await Promise.all([
+    addContributionContext([contribution]),
+    buildContributionReviewContext(contribution),
+  ]);
+
+  return jsonResponse(
+    {
+      data: {
+        ...withEntityContext,
+        reviewContext,
+      },
+    },
+    200,
+    { ...corsHeaders(), "X-Request-Id": ctx.requestId }
+  );
 }
 
 // ---------------------------------------------------------------------------
