@@ -2,24 +2,42 @@
 
 import { SignInButton } from "@clerk/nextjs";
 import { Badge, Button, Card, Icon, Loader, PageLayout, TextArea } from "@texturehq/edges";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { ContributionEntityContext } from "@/components/contributions/ContributionEntityContext";
 import { ContributionValue } from "@/components/contributions/ContributionValue";
+import { EntityReviewContextPanel } from "@/components/contributions/EntityReviewContextPanel";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
+import type { ContributionEntityContext as EntityContext } from "@/lib/mod/contribution-context";
+import {
+  type ContributionReviewContext,
+  groupContributionChanges,
+  isSafeHttpUrl,
+  type ReviewContributor,
+  type ReviewPreflightWarning,
+} from "@/lib/mod/contribution-review-utils";
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
 interface Contribution {
+  entityContext?: EntityContext;
+  reviewContext?: ContributionReviewContext;
   id: string;
   entityType: string;
   entitySlug: string;
   entityId: string;
+  entityVersion: number;
+  changeType: string | null;
   editSummary: string;
   status: string;
   sourceType: string;
-  sourceCitation: string | null;
+  sourceUrl: string | null;
+  sourceDate: string | null;
+  autoFlagged?: boolean;
+  flagReasons?: string[] | null;
   changes: Record<string, { old: unknown; new: unknown }>;
   createdAt: string;
   reviewedAt: string | null;
@@ -41,6 +59,22 @@ function formatDate(iso: string): string {
   });
 }
 
+function formatSourceDate(dateStr: string): string {
+  // Postgres `date` arrives as YYYY-MM-DD; parse as UTC noon so timezone offsets
+  // never shift the displayed calendar day.
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  const d = match
+    ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12))
+    : new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 function entityTypeLabel(et: string): string {
   const labels: Record<string, string> = {
     utility: "Utility",
@@ -58,6 +92,45 @@ function entityTypeLabel(et: string): string {
   return labels[et] ?? et;
 }
 
+function sourceTypeLabel(sourceType: string): string {
+  const labels: Record<string, string> = {
+    eia_filing: "EIA Filing",
+    utility_website: "Utility Website",
+    state_puc: "State PUC",
+    sec_filing: "SEC Filing",
+    ferc_filing: "FERC Filing",
+    news_article: "News Article",
+    academic_paper: "Academic Paper",
+    government_db: "Government Database",
+    personal_observation: "Personal Observation",
+    other: "Other",
+  };
+  return labels[sourceType] ?? sourceType.replace(/_/g, " ");
+}
+
+function changeTypeBadge(changeType: "create" | "update" | "delete") {
+  switch (changeType) {
+    case "create":
+      return (
+        <Badge size="sm" shape="pill" variant="info">
+          New Record
+        </Badge>
+      );
+    case "delete":
+      return (
+        <Badge size="sm" shape="pill" variant="error">
+          Deletion Request
+        </Badge>
+      );
+    default:
+      return (
+        <Badge size="sm" shape="pill" variant="neutral">
+          Edit
+        </Badge>
+      );
+  }
+}
+
 function statusBadge(status: string) {
   const config: Record<string, { variant: "success" | "warning" | "error" | "info" | "neutral"; label: string }> = {
     pending: { variant: "warning", label: "Pending" },
@@ -66,6 +139,7 @@ function statusBadge(status: string) {
     returned: { variant: "error", label: "Returned" },
     changes_requested: { variant: "info", label: "Changes Requested" },
     version_conflict: { variant: "neutral", label: "Version Conflict" },
+    withdrawn: { variant: "neutral", label: "Withdrawn" },
   };
   const c = config[status] ?? { variant: "neutral" as const, label: status };
   return (
@@ -75,8 +149,126 @@ function statusBadge(status: string) {
   );
 }
 
-function formatFieldName(field: string): string {
-  return field.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+function contributorRoleBadge(role: string) {
+  switch (role) {
+    case "admin":
+      return (
+        <Badge size="sm" shape="pill" variant="error">
+          Admin
+        </Badge>
+      );
+    case "moderator":
+      return (
+        <Badge size="sm" shape="pill" variant="info">
+          Moderator
+        </Badge>
+      );
+    case "trusted_contributor":
+      return (
+        <Badge size="sm" shape="pill" variant="success">
+          Trusted Contributor
+        </Badge>
+      );
+    default:
+      return (
+        <Badge size="sm" shape="pill" variant="neutral">
+          Contributor
+        </Badge>
+      );
+  }
+}
+
+function PreflightWarningsBanner({ warnings }: { warnings: ReviewPreflightWarning[] }) {
+  if (warnings.length === 0) return null;
+
+  return (
+    <section className="space-y-2.5" aria-label="Preflight review warnings">
+      {warnings.map((warning) => {
+        const isError = warning.severity === "error";
+        return (
+          <div
+            key={`${warning.code}-${warning.title}`}
+            className={`rounded-lg border p-4 text-sm flex items-start gap-3 ${
+              isError
+                ? "bg-red-50 dark:bg-red-950/35 border-red-300 dark:border-red-800 text-red-950 dark:text-red-100"
+                : "bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100"
+            }`}
+          >
+            <Icon
+              name={isError ? "XCircle" : "Warning"}
+              size={18}
+              className={`shrink-0 mt-0.5 ${
+                isError ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400"
+              }`}
+            />
+            <div className="min-w-0 space-y-1 flex-1">
+              <div className="font-semibold">{warning.title}</div>
+              <p className="text-sm opacity-90 break-words">{warning.message}</p>
+              {warning.href && (
+                <div className="pt-0.5">
+                  <Link
+                    href={warning.href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-medium underline inline-flex items-center gap-1 hover:opacity-80"
+                  >
+                    <span>View {warning.linkLabel ?? "existing record"}</span>
+                    <Icon name="ArrowSquareOut" size={13} />
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function ContributorSummary({
+  contributor,
+  isSelfSubmission,
+}: {
+  contributor: ReviewContributor | null;
+  isSelfSubmission: boolean;
+}) {
+  if (!contributor) {
+    return <div className="text-sm text-text-muted">Submitted by an unknown or deleted account</div>;
+  }
+
+  const totalTrackRecord =
+    contributor.contributionCount > 0 || contributor.approvedCount > 0 || contributor.returnedCount > 0;
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2 flex-wrap">
+        <Icon name="UserCircle" size={18} className="text-text-muted shrink-0" />
+        <span className="text-base font-medium text-text-heading">{contributor.displayName}</span>
+        {contributorRoleBadge(contributor.role)}
+        {isSelfSubmission && (
+          <Badge size="sm" shape="pill" variant="warning">
+            Your submission
+          </Badge>
+        )}
+      </div>
+      <div className="flex items-center gap-2 flex-wrap text-xs text-text-muted">
+        {contributor.affiliation && (
+          <>
+            <span>{contributor.affiliation}</span>
+            <span>·</span>
+          </>
+        )}
+        {totalTrackRecord ? (
+          <span>
+            {contributor.approvedCount} approved · {contributor.returnedCount} returned ·{" "}
+            {contributor.contributionCount} total contributions
+          </span>
+        ) : (
+          <span>First contribution</span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -91,31 +283,61 @@ export default function ModerationReviewPage() {
 
   const [contribution, setContribution] = useState<Contribution | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [comment, setComment] = useState("");
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!id) return;
+  const fetchContribution = useCallback(
+    async (isRefresh = false) => {
+      if (!id) return;
+      if (isRefresh) {
+        setRefreshing(true);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
 
-    fetch(`/api/v1/contributions/${id}`)
-      .then((res) => {
+      try {
+        const res = await fetch(`/api/v1/contributions/${id}`, { cache: "no-store" });
         if (!res.ok) {
           if (res.status === 404) throw new Error("Contribution not found");
           throw new Error("Failed to fetch contribution");
         }
-        return res.json();
-      })
-      .then((json) => {
+        const json = await res.json();
         setContribution(json.data);
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
         setLoading(false);
-      })
-      .catch((err) => {
-        setError(err.message);
-        setLoading(false);
-      });
-  }, [id]);
+        setRefreshing(false);
+      }
+    },
+    [id]
+  );
+
+  useEffect(() => {
+    fetchContribution(false);
+  }, [fetchContribution]);
+
+  const effectiveChangeType: "create" | "update" | "delete" = useMemo(() => {
+    if (contribution?.reviewContext?.changeType) return contribution.reviewContext.changeType;
+    if (contribution?.changeType === "create" || contribution?.changeType === "delete") {
+      return contribution.changeType;
+    }
+    return "update";
+  }, [contribution]);
+
+  const groupedSections = useMemo(() => {
+    if (!contribution) return [];
+    return groupContributionChanges(contribution.entityType, contribution.changes ?? {});
+  }, [contribution]);
+
+  const resolvedOrganizationsById = useMemo(() => {
+    const detail = contribution?.reviewContext?.entityDetail;
+    return detail?.kind === "program" ? detail.resolvedOrganizationsById : undefined;
+  }, [contribution]);
 
   const handleAction = async (action: "approve" | "return" | "request_changes") => {
     if (!contribution) return;
@@ -222,83 +444,251 @@ export default function ModerationReviewPage() {
   }
 
   const canReview = contribution.status === "pending" || contribution.status === "changes_requested";
+  const isSelfSubmission = Boolean(contribution.userId && user.id === contribution.userId);
+  const preflightWarnings = contribution.reviewContext?.preflightWarnings ?? [];
+  const blockingConflict = preflightWarnings.find(
+    (w) =>
+      w.severity === "error" && (w.code === "slug_conflict" || w.code === "id_conflict" || w.code === "entity_missing")
+  );
+  const approveDisabledReason = isSelfSubmission
+    ? "You cannot approve your own contribution. Another moderator must review it."
+    : blockingConflict
+      ? blockingConflict.message
+      : null;
+
+  const deletionMeta =
+    effectiveChangeType === "delete"
+      ? ((contribution.changes?._deletion?.new ?? contribution.changes?._deletion) as
+          | Record<string, unknown>
+          | undefined)
+      : undefined;
 
   return (
     <PageLayout maxWidth={896}>
       <div className="py-8 space-y-6">
         {/* Header */}
-        <div className="flex items-start justify-between gap-4">
-          <div className="space-y-2">
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div className="space-y-2 min-w-0">
             <div className="flex items-center gap-2">
               <Button variant="icon" href="/mod" aria-label="Back to dashboard">
                 <Icon name="ArrowLeft" size={20} />
               </Button>
-              <h1 className="text-3xl font-semibold text-text-heading">Review Contribution</h1>
+              <h1 className="text-2xl sm:text-3xl font-semibold text-text-heading">Review Contribution</h1>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Badge size="sm" shape="pill" variant="neutral">
                 {entityTypeLabel(contribution.entityType)}
               </Badge>
+              {changeTypeBadge(effectiveChangeType)}
               {statusBadge(contribution.status)}
-              <span className="text-sm text-text-muted">ID: {contribution.id.slice(0, 8)}</span>
+              {contribution.autoFlagged && (
+                <Badge size="sm" shape="pill" variant="warning">
+                  Auto-Flagged
+                </Badge>
+              )}
+              <span className="text-sm text-text-muted font-mono">#{contribution.id.slice(0, 8)}</span>
             </div>
           </div>
+
+          <Button
+            variant="secondary"
+            size="sm"
+            isDisabled={refreshing}
+            onPress={() => fetchContribution(true)}
+            className="flex items-center gap-1.5"
+          >
+            <Icon name="ArrowsClockwise" size={14} />
+            <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
+          </Button>
         </div>
 
-        {/* Summary */}
+        <ContributionEntityContext context={contribution.entityContext} />
+
+        {/* Preflight Warnings & Conflicts */}
+        <PreflightWarningsBanner warnings={preflightWarnings} />
+
+        {/* Entity-Specific Context (e.g. Linked Utility & Existing Programs for Programs) */}
+        <EntityReviewContextPanel detail={contribution.reviewContext?.entityDetail} />
+
+        {/* Submission Summary, Contributor & Citation */}
         <Card>
-          <div className="p-6 space-y-4">
+          <div className="p-6 space-y-5">
             <div>
-              <div className="text-sm font-medium text-text-muted mb-1">Edit Summary</div>
-              <div className="text-base text-text-body">{contribution.editSummary || "No summary provided"}</div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <div className="text-sm font-medium text-text-muted mb-1">Source Type</div>
-                <div className="text-base text-text-body">{contribution.sourceType.replace(/_/g, " ")}</div>
-              </div>
-              <div>
-                <div className="text-sm font-medium text-text-muted mb-1">Submitted</div>
-                <div className="text-base text-text-body">{formatDate(contribution.createdAt)}</div>
+              <div className="text-xs font-medium uppercase tracking-wider text-text-muted mb-1">Edit Summary</div>
+              <div className="text-base text-text-body break-words">
+                {contribution.editSummary || "No summary provided"}
               </div>
             </div>
 
-            {contribution.sourceCitation && (
-              <div>
-                <div className="text-sm font-medium text-text-muted mb-1">Source Citation</div>
-                <div className="text-base text-text-body break-words">{contribution.sourceCitation}</div>
+            {contribution.autoFlagged && contribution.flagReasons && contribution.flagReasons.length > 0 && (
+              <div className="rounded-md bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 p-3 text-sm text-amber-950 dark:text-amber-100">
+                <div className="font-semibold mb-1">Auto-moderation flags</div>
+                <ul className="list-disc pl-5 space-y-0.5 text-xs">
+                  {contribution.flagReasons.map((reason) => (
+                    <li key={reason}>{reason}</li>
+                  ))}
+                </ul>
               </div>
             )}
+
+            <div className="pt-4 border-t border-border-default">
+              <div className="text-xs font-medium uppercase tracking-wider text-text-muted mb-1.5">Submitted By</div>
+              <ContributorSummary
+                contributor={contribution.reviewContext?.contributor ?? null}
+                isSelfSubmission={isSelfSubmission}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-border-default">
+              <div>
+                <div className="text-xs font-medium uppercase tracking-wider text-text-muted mb-1">Source Type</div>
+                <div className="text-sm text-text-body">{sourceTypeLabel(contribution.sourceType)}</div>
+              </div>
+              <div>
+                <div className="text-xs font-medium uppercase tracking-wider text-text-muted mb-1">Source Date</div>
+                <div className="text-sm text-text-body">
+                  {contribution.sourceDate ? (
+                    formatSourceDate(contribution.sourceDate)
+                  ) : (
+                    <span className="text-text-muted">Not specified</span>
+                  )}
+                </div>
+              </div>
+              <div>
+                <div className="text-xs font-medium uppercase tracking-wider text-text-muted mb-1">Submitted</div>
+                <div className="text-sm text-text-body">{formatDate(contribution.createdAt)}</div>
+              </div>
+            </div>
+
+            <div className="pt-4 border-t border-border-default">
+              <div className="text-xs font-medium uppercase tracking-wider text-text-muted mb-1">Source URL</div>
+              {isSafeHttpUrl(contribution.sourceUrl) ? (
+                <a
+                  href={contribution.sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sm text-brand-primary underline break-all inline-flex items-center gap-1 hover:opacity-80"
+                >
+                  <span>{contribution.sourceUrl}</span>
+                  <Icon name="ArrowSquareOut" size={14} className="shrink-0" />
+                </a>
+              ) : contribution.sourceUrl ? (
+                <div className="text-sm text-text-body break-all">{contribution.sourceUrl}</div>
+              ) : (
+                <div className="text-sm text-text-muted">No source URL provided</div>
+              )}
+            </div>
           </div>
         </Card>
 
-        {/* Changes */}
+        {/* Proposed Record / Changes */}
         <Card>
-          <div className="p-6 space-y-4">
-            <h2 className="text-xl font-semibold text-text-heading">Proposed Changes</h2>
+          <div className="p-6 space-y-6">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="text-xl font-semibold text-text-heading">
+                {effectiveChangeType === "create"
+                  ? `Proposed New ${entityTypeLabel(contribution.entityType)}`
+                  : effectiveChangeType === "delete"
+                    ? `Deletion Request`
+                    : "Proposed Changes"}
+              </h2>
+              {effectiveChangeType === "create" && contribution.entitySlug && (
+                <span className="text-xs font-mono text-text-muted break-all">slug: {contribution.entitySlug}</span>
+              )}
+            </div>
 
-            <div className="space-y-4">
-              {Object.entries(contribution.changes).map(([field, change]) => (
-                <div key={field} className="border-l-4 border-border-brand pl-4">
-                  <div className="text-sm font-medium text-text-heading mb-2">{formatFieldName(field)}</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <div className="text-xs font-medium text-text-muted mb-1">Old Value</div>
-                      <div className="text-sm text-text-body p-2 bg-[var(--color-background-subtle)] rounded border border-border-default">
-                        <ContributionValue field={field} value={change.old} />
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-xs font-medium text-text-muted mb-1">New Value</div>
-                      <div className="text-sm text-text-body p-2 bg-[var(--color-background-subtle)] rounded border border-border-brand">
-                        <ContributionValue field={field} value={change.new} />
-                      </div>
+            {effectiveChangeType === "delete" ? (
+              <div className="rounded-md border border-red-200 dark:border-red-800 bg-red-50/60 dark:bg-red-950/30 p-4 space-y-2 text-sm">
+                <div className="font-semibold text-red-900 dark:text-red-200">
+                  Soft-delete {entityTypeLabel(contribution.entityType)}
+                </div>
+                {deletionMeta ? (
+                  <ContributionValue field="_deletion" value={deletionMeta} />
+                ) : (
+                  <p className="text-text-muted">No additional deletion details provided.</p>
+                )}
+              </div>
+            ) : effectiveChangeType === "create" ? (
+              <div className="space-y-6">
+                {groupedSections.map((group) => (
+                  <div key={group.section} className="space-y-3">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-text-muted border-b border-border-default pb-1.5">
+                      {group.label}
+                    </h3>
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {group.fields.map((item) => (
+                        <div
+                          key={item.field}
+                          className="rounded-md border border-border-default bg-[var(--color-background-subtle)] p-3 space-y-1.5 min-w-0"
+                        >
+                          <dt className="flex items-center justify-between gap-2 text-xs font-medium text-text-muted">
+                            <span>{item.displayName}</span>
+                            {item.isCritical && (
+                              <Badge size="sm" shape="pill" variant="warning">
+                                Critical
+                              </Badge>
+                            )}
+                          </dt>
+                          <dd className="text-sm text-text-body min-w-0 break-words">
+                            <ContributionValue
+                              field={item.field}
+                              value={item.new}
+                              resolvedOrganizationsById={resolvedOrganizationsById}
+                            />
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {groupedSections.map((group) => (
+                  <div key={group.section} className="space-y-4">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-text-muted border-b border-border-default pb-1.5">
+                      {group.label}
+                    </h3>
+                    <div className="space-y-4">
+                      {group.fields.map((item) => (
+                        <div key={item.field} className="border-l-4 border-border-brand pl-4">
+                          <div className="flex items-center gap-2 mb-2 flex-wrap">
+                            <span className="text-sm font-medium text-text-heading">{item.displayName}</span>
+                            {item.isCritical && (
+                              <Badge size="sm" shape="pill" variant="warning">
+                                Critical
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-text-muted mb-1">Old Value</div>
+                              <div className="text-sm text-text-body p-2.5 bg-[var(--color-background-subtle)] rounded border border-border-default break-words">
+                                <ContributionValue
+                                  field={item.field}
+                                  value={item.old}
+                                  resolvedOrganizationsById={resolvedOrganizationsById}
+                                />
+                              </div>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-text-muted mb-1">New Value</div>
+                              <div className="text-sm text-text-body p-2.5 bg-[var(--color-background-subtle)] rounded border border-border-brand break-words">
+                                <ContributionValue
+                                  field={item.field}
+                                  value={item.new}
+                                  resolvedOrganizationsById={resolvedOrganizationsById}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </Card>
 
@@ -307,6 +697,12 @@ export default function ModerationReviewPage() {
           <Card>
             <div className="p-6 space-y-4">
               <h2 className="text-xl font-semibold text-text-heading">Moderator Review</h2>
+
+              {approveDisabledReason && (
+                <div className="p-3 rounded-md bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-100 text-sm">
+                  {approveDisabledReason}
+                </div>
+              )}
 
               <TextArea
                 id="comment"
@@ -323,11 +719,11 @@ export default function ModerationReviewPage() {
                 </div>
               )}
 
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
                 <Button
                   variant="primary"
-                  onClick={() => handleAction("approve")}
-                  isDisabled={!!actionLoading}
+                  onPress={() => handleAction("approve")}
+                  isDisabled={Boolean(actionLoading) || Boolean(approveDisabledReason)}
                   className="flex items-center gap-2"
                 >
                   {actionLoading === "approve" ? <Loader size={16} /> : <Icon name="CheckCircle" size={16} />}
@@ -336,8 +732,8 @@ export default function ModerationReviewPage() {
 
                 <Button
                   variant="secondary"
-                  onClick={() => handleAction("request_changes")}
-                  isDisabled={!!actionLoading}
+                  onPress={() => handleAction("request_changes")}
+                  isDisabled={Boolean(actionLoading)}
                   className="flex items-center gap-2"
                 >
                   {actionLoading === "request_changes" ? (
@@ -350,8 +746,8 @@ export default function ModerationReviewPage() {
 
                 <Button
                   variant="destructive"
-                  onClick={() => handleAction("return")}
-                  isDisabled={!!actionLoading}
+                  onPress={() => handleAction("return")}
+                  isDisabled={Boolean(actionLoading)}
                   className="flex items-center gap-2"
                 >
                   {actionLoading === "return" ? <Loader size={16} /> : <Icon name="XCircle" size={16} />}

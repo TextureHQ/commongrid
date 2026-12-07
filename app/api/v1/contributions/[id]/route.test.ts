@@ -3,6 +3,8 @@ import * as route from "./route";
 
 const mockSelect = vi.fn();
 const mockUpdate = vi.fn();
+const mockAddContributionContext = vi.fn();
+const mockBuildContributionReviewContext = vi.fn();
 
 vi.mock("@/lib/auth", () => ({
   requireCurrentUser: vi.fn(),
@@ -13,6 +15,14 @@ vi.mock("@/lib/db/client", () => ({
     select: mockSelect,
     update: mockUpdate,
   }),
+}));
+
+vi.mock("@/lib/mod/contribution-context", () => ({
+  addContributionContext: (...args: unknown[]) => mockAddContributionContext(...args),
+}));
+
+vi.mock("@/lib/mod/contribution-review-context", () => ({
+  buildContributionReviewContext: (...args: unknown[]) => mockBuildContributionReviewContext(...args),
 }));
 
 vi.mock("@/lib/db/schema", async () => {
@@ -39,8 +49,78 @@ function makeRequest(body: Record<string, unknown>) {
 }
 
 function makeContext() {
-  return { requestId: "req-1", params: { id: "contrib-1" } };
+  return { params: Promise.resolve({ id: "contrib-1" }) };
 }
+
+describe("GET /api/v1/contributions/:id", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("returns contribution hydrated with entityContext and reviewContext", async () => {
+    const contributionRow = {
+      id: "contrib-1",
+      userId: "user-1",
+      entityType: "program",
+      entityId: "prog-1",
+      entitySlug: "peak-time-rebates",
+      entityVersion: 0,
+      changeType: "create",
+      status: "pending",
+      changes: { name: { old: null, new: "Peak Time Rebates" } },
+      sourceType: "utility_website",
+      sourceUrl: "https://portlandgeneral.com/ptr",
+      sourceDate: "2026-10-20",
+    };
+
+    mockSelect.mockReturnValueOnce({
+      from: () => ({
+        where: () => ({
+          limit: () => Promise.resolve([contributionRow]),
+        }),
+      }),
+    });
+
+    mockAddContributionContext.mockResolvedValueOnce([
+      {
+        ...contributionRow,
+        entityContext: { name: "Peak Time Rebates", href: null, availability: "new" },
+      },
+    ]);
+
+    mockBuildContributionReviewContext.mockResolvedValueOnce({
+      changeType: "create",
+      contributor: {
+        id: "user-1",
+        displayName: "Contributor",
+        role: "contributor",
+        avatarUrl: null,
+        affiliation: null,
+        contributionCount: 1,
+        approvedCount: 0,
+        returnedCount: 0,
+      },
+      preflightWarnings: [],
+      entityDetail: null,
+    });
+
+    const req = new Request("http://localhost/api/v1/contributions/contrib-1", { method: "GET" });
+    const res = await route.GET(req as never, makeContext());
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.entityContext).toEqual({
+      name: "Peak Time Rebates",
+      href: null,
+      availability: "new",
+    });
+    expect(body.data.reviewContext).toMatchObject({
+      changeType: "create",
+      contributor: { displayName: "Contributor" },
+    });
+    expect(body.data.sourceUrl).toBe("https://portlandgeneral.com/ptr");
+  });
+});
 
 describe("PATCH /api/v1/contributions/:id", () => {
   beforeEach(() => {
@@ -93,7 +173,7 @@ describe("PATCH /api/v1/contributions/:id", () => {
     const res = await route.PATCH(
       makeRequest({
         changes: { asset_types: ["BATTERY", "NOT_REAL"] },
-      }),
+      }) as never,
       makeContext()
     );
 
@@ -108,7 +188,7 @@ describe("PATCH /api/v1/contributions/:id", () => {
       makeRequest({
         changes: { asset_types: ["BATTERY", "EV_CHARGER"] },
         edit_summary: "Updated asset types for the program record",
-      }),
+      }) as never,
       makeContext()
     );
 

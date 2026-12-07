@@ -5,7 +5,9 @@ import { Badge, Button, Card, Icon, Loader } from "@texturehq/edges";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { ContentPage } from "@/components/ContentPage";
+import { ContributionEntityContext } from "@/components/contributions/ContributionEntityContext";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
+import type { ContributionEntityContext as EntityContext } from "@/lib/mod/contribution-context";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -13,6 +15,8 @@ import { useCurrentUser } from "@/hooks/useCurrentUser";
 
 interface ModStats {
   pending_count: number;
+  pending_contributions_count: number;
+  pending_batches_count: number;
   flagged_count: number;
   reviewed_today: number;
   reviewed_this_week: number;
@@ -20,6 +24,7 @@ interface ModStats {
 }
 
 interface Contribution {
+  entityContext?: EntityContext;
   id: string;
   entityType: string;
   entitySlug: string;
@@ -34,6 +39,17 @@ interface Contribution {
   } | null;
 }
 
+interface ReviewBatchSummary {
+  id: string;
+  title: string;
+  description: string | null;
+  entity_type: string;
+  created_at: string;
+  proposal_count: number;
+  digest: string;
+  status: "pending" | "approved" | "rejected";
+}
+
 interface ContributionsResponse {
   data: Contribution[];
   pagination: {
@@ -41,6 +57,11 @@ interface ContributionsResponse {
     total: number;
     hasMore: boolean;
   };
+}
+
+interface BatchesResponse {
+  data: ReviewBatchSummary[];
+  total: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -92,10 +113,11 @@ export default function ModerationDashboardPage() {
   const { user, isLoading: userLoading } = useCurrentUser();
   const [stats, setStats] = useState<ModStats | null>(null);
   const [contributions, setContributions] = useState<Contribution[]>([]);
+  const [pendingBatches, setPendingBatches] = useState<ReviewBatchSummary[]>([]);
   const [statsLoading, setStatsLoading] = useState(true);
-  const [contribLoading, setContribLoading] = useState(true);
+  const [queueLoading, setQueueLoading] = useState(true);
   const [statsError, setStatsError] = useState<string | null>(null);
-  const [contribError, setContribError] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState<string | null>(null);
 
   const loadDashboard = useCallback(() => {
     // Fetch stats
@@ -114,20 +136,26 @@ export default function ModerationDashboardPage() {
         setStatsLoading(false);
       });
 
-    // Fetch pending contributions
-    fetch("/api/v1/mod/contributions?status=pending&limit=20", { cache: "no-store" })
-      .then((res) => {
+    // Fetch pending contributions and pending batches in parallel
+    Promise.all([
+      fetch("/api/v1/mod/contributions?status=pending&limit=20", { cache: "no-store" }).then((res) => {
         if (!res.ok) throw new Error("Failed to fetch contributions");
-        return res.json();
-      })
-      .then((json: ContributionsResponse) => {
-        setContributions(json.data);
-        setContribError(null);
-        setContribLoading(false);
+        return res.json() as Promise<ContributionsResponse>;
+      }),
+      fetch("/api/v1/mod/batches?status=pending", { cache: "no-store" }).then((res) => {
+        if (!res.ok) throw new Error("Failed to fetch batches");
+        return res.json() as Promise<BatchesResponse>;
+      }),
+    ])
+      .then(([contribJson, batchJson]) => {
+        setContributions(contribJson.data ?? []);
+        setPendingBatches(batchJson.data ?? []);
+        setQueueError(null);
+        setQueueLoading(false);
       })
       .catch((err) => {
-        setContribError(err.message);
-        setContribLoading(false);
+        setQueueError(err.message);
+        setQueueLoading(false);
       });
   }, []);
 
@@ -135,11 +163,6 @@ export default function ModerationDashboardPage() {
     if (!user) return;
     loadDashboard();
 
-    // The dashboard is served from Next's client-side Router Cache when a
-    // moderator navigates back from a review, which previously restored the
-    // stale pre-approval queue (an approved item lingered until a manual hard
-    // refresh — CG-243). Refetch whenever the tab regains focus/visibility so
-    // the queue and stat cards self-heal to the current DB state.
     const refetchOnVisible = () => {
       if (document.visibilityState === "visible") loadDashboard();
     };
@@ -225,11 +248,10 @@ export default function ModerationDashboardPage() {
     );
   }
 
-  // Render dashboard (user is loaded and has proper permissions)
-  if (!user) {
-    // This shouldn't happen given the guards above, but TypeScript needs it
-    return null;
-  }
+  if (!user) return null;
+
+  const pendingBatchCount = stats?.pending_batches_count ?? pendingBatches.length;
+  const hasQueueItems = pendingBatches.length > 0 || contributions.length > 0;
 
   return (
     <ContentPage>
@@ -247,6 +269,15 @@ export default function ModerationDashboardPage() {
                 Manage Users
               </Button>
             )}
+            <Button variant="secondary" size="sm" href="/mod/batches">
+              <Icon name="Stack" size={14} />
+              Bulk Batches
+              {pendingBatchCount > 0 && (
+                <Badge size="sm" shape="pill" variant="warning" className="ml-1">
+                  {pendingBatchCount}
+                </Badge>
+              )}
+            </Button>
             <Button variant="secondary" size="sm" href="/contributions">
               View All Contributions
             </Button>
@@ -259,13 +290,20 @@ export default function ModerationDashboardPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <Card>
               <div className="p-4 space-y-1">
-                <div className="text-sm text-text-muted">Pending Contributions</div>
+                <div className="text-sm text-text-muted">Pending Review</div>
                 {statsLoading ? (
                   <Loader />
                 ) : statsError ? (
                   <div className="text-sm text-text-error">{statsError}</div>
                 ) : (
-                  <div className="text-3xl font-semibold text-text-heading">{stats?.pending_count ?? 0}</div>
+                  <div className="flex items-baseline gap-2">
+                    <div className="text-3xl font-semibold text-text-heading">{stats?.pending_count ?? 0}</div>
+                    {stats && stats.pending_batches_count > 0 && (
+                      <span className="text-xs text-text-muted">
+                        ({stats.pending_contributions_count} single, {stats.pending_batches_count} bulk)
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             </Card>
@@ -312,33 +350,75 @@ export default function ModerationDashboardPage() {
             </Card>
           </div>
 
-          {/* Pending Contributions Queue */}
+          {/* Unified Pending Review Queue */}
           <Card>
             <div className="p-6 space-y-4">
               <div className="flex items-center justify-between">
                 <h2 className="text-xl font-semibold text-text-heading">Pending Review Queue</h2>
-                <Button variant="secondary" href="/mod/contributions?status=pending" size="sm">
-                  View All
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button variant="secondary" href="/mod/batches" size="sm">
+                    Batches ({pendingBatches.length})
+                  </Button>
+                  <Button variant="secondary" href="/mod/contributions?status=pending" size="sm">
+                    Contributions ({contributions.length})
+                  </Button>
+                </div>
               </div>
 
-              {contribLoading ? (
+              {queueLoading ? (
                 <div className="flex items-center justify-center py-8">
                   <Loader />
                 </div>
-              ) : contribError ? (
-                <div className="text-sm text-text-error py-8 text-center">{contribError}</div>
-              ) : contributions.length === 0 ? (
+              ) : queueError ? (
+                <div className="text-sm text-text-error py-8 text-center">{queueError}</div>
+              ) : !hasQueueItems ? (
                 <div className="text-center py-8 text-text-muted">
                   <Icon name="CheckCircle" size={40} className="mx-auto mb-2" />
-                  <p>No pending contributions. Great work!</p>
+                  <p>No pending contributions or bulk batches. Great work!</p>
                 </div>
               ) : (
                 <div className="space-y-3">
+                  {/* Pending Bulk Review Batches */}
+                  {pendingBatches.map((batch) => (
+                    <div
+                      key={batch.id}
+                      className="block p-4 rounded-lg border-2 border-amber-300 dark:border-amber-700 bg-amber-50/50 dark:bg-amber-950/20 hover:border-amber-500 transition-colors"
+                    >
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="flex-1 space-y-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Badge size="sm" shape="pill" variant="warning">
+                              Bulk Review · {batch.proposal_count} items
+                            </Badge>
+                            <Badge size="sm" shape="pill" variant="neutral">
+                              {entityTypeLabel(batch.entity_type)}
+                            </Badge>
+                            <span className="text-sm text-text-muted">#{batch.id.replace("review:", "")}</span>
+                          </div>
+                          <div className="text-base font-semibold text-text-heading">
+                            <Link
+                              href={`/mod/batches/${encodeURIComponent(batch.id)}`}
+                              className="underline hover:text-brand-primary"
+                            >
+                              {batch.title}
+                            </Link>
+                          </div>
+                          {batch.description && <div className="text-sm text-text-muted">{batch.description}</div>}
+                        </div>
+                        <div className="flex flex-col items-end gap-2 shrink-0">
+                          <div className="text-sm text-text-muted">{formatRelativeTime(batch.created_at)}</div>
+                          <Button variant="primary" size="sm" href={`/mod/batches/${encodeURIComponent(batch.id)}`}>
+                            Review Batch
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* Pending Single Contributions */}
                   {contributions.map((contrib) => (
-                    <Link
+                    <div
                       key={contrib.id}
-                      href={`/mod/contributions/${contrib.id}`}
                       className="block p-4 rounded-lg border border-border-default hover:border-border-strong transition-colors"
                     >
                       <div className="flex items-start justify-between gap-4">
@@ -350,7 +430,10 @@ export default function ModerationDashboardPage() {
                             <span className="text-sm text-text-muted">#{contrib.id.slice(0, 8)}</span>
                           </div>
                           <div className="text-base font-medium text-text-heading">
-                            {contrib.editSummary || "No summary provided"}
+                            <ContributionEntityContext context={contrib.entityContext} />
+                            <Link href={`/mod/contributions/${contrib.id}`} className="underline">
+                              {contrib.editSummary || "Review contribution"}
+                            </Link>
                           </div>
                           {contrib.contributor && (
                             <div className="text-sm text-text-muted">
@@ -361,7 +444,7 @@ export default function ModerationDashboardPage() {
                         </div>
                         <div className="text-sm text-text-muted shrink-0">{formatRelativeTime(contrib.createdAt)}</div>
                       </div>
-                    </Link>
+                    </div>
                   ))}
                 </div>
               )}
