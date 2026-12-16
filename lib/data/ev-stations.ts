@@ -4,6 +4,7 @@
  * Reads from Postgres via Drizzle.
  */
 
+import type { CursorV1 } from "@/lib/api/pagination";
 import type { EVAccessCode, EVOwnerTypeCode, EVStation, EVStatusCode } from "@/types/ev-charging";
 
 // ---------------------------------------------------------------------------
@@ -26,6 +27,8 @@ export interface EVStationQueryOptions {
   order?: "asc" | "desc";
   limit?: number;
   offset?: number;
+  /** Keyset boundary: return rows strictly after this cursor (CG-382). */
+  cursor?: CursorV1 | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +90,20 @@ async function loadFromDb(options?: EVStationQueryOptions): Promise<EVStation[]>
   const sortField = options?.sort ?? "stationName";
   const sortOrder = options?.order ?? "asc";
   const orderFn = sortOrder === "desc" ? desc : asc;
+
+  if (options?.cursor) {
+    const { cursorAfter } = await import("@/lib/db/keyset");
+    conditions.push(
+      cursorAfter(
+        options.cursor,
+        sortField,
+        sortOrder,
+        { stationName: evStations.stationName, city: evStations.city, state: evStations.state },
+        "stationName",
+        evStations.id
+      )
+    );
+  }
 
   const orderBy =
     sortField === "city"

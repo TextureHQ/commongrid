@@ -4,6 +4,7 @@
  * Reads from Postgres via Drizzle.
  */
 
+import type { CursorV1 } from "@/lib/api/pagination";
 import type { TransmissionLine, VoltageClass } from "@/types/transmission-lines";
 
 // ---------------------------------------------------------------------------
@@ -24,6 +25,8 @@ export interface TransmissionLineQueryOptions {
   order?: "asc" | "desc";
   limit?: number;
   offset?: number;
+  /** Keyset boundary: return rows strictly after this cursor (CG-382). */
+  cursor?: CursorV1 | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -69,6 +72,24 @@ async function loadFromDb(options?: TransmissionLineQueryOptions): Promise<Trans
   const sortField = options?.sort ?? "owner";
   const sortOrder = options?.order ?? "asc";
   const orderFn = sortOrder === "desc" ? desc : asc;
+
+  if (options?.cursor) {
+    const { cursorAfter } = await import("@/lib/db/keyset");
+    conditions.push(
+      cursorAfter(
+        options.cursor,
+        sortField,
+        sortOrder,
+        {
+          owner: transmissionLines.owner,
+          voltageClass: transmissionLines.voltageClass,
+          lengthMiles: transmissionLines.lengthMiles,
+        },
+        "owner",
+        transmissionLines.id
+      )
+    );
+  }
 
   const orderBy =
     sortField === "voltageClass"
