@@ -18,6 +18,7 @@ import {
 } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
 import { countPowerPlants, loadPowerPlants } from "@/lib/data/power-plants-api";
+import { cursorFor } from "@/lib/db/keyset";
 import type { PowerPlant } from "@/types/entities";
 
 // ---------------------------------------------------------------------------
@@ -38,36 +39,6 @@ const querySchema = z.object({
   cursor: z.string().optional(),
 });
 
-type SortField = "name" | "totalCapacityMw" | "state";
-
-// ---------------------------------------------------------------------------
-// Sorting
-// ---------------------------------------------------------------------------
-
-function sortPlants(plants: PowerPlant[], sortField: SortField, order: "asc" | "desc"): PowerPlant[] {
-  return [...plants].sort((a, b) => {
-    let cmp: number;
-
-    if (sortField === "totalCapacityMw") {
-      cmp = a.totalCapacityMw - b.totalCapacityMw;
-    } else {
-      cmp = (a[sortField] as string).localeCompare(b[sortField] as string);
-    }
-
-    // Secondary: name (when not the primary sort key)
-    if (cmp === 0 && sortField !== "name") {
-      cmp = a.name.localeCompare(b.name);
-    }
-
-    // Tertiary: id (tiebreaker)
-    if (cmp === 0) {
-      cmp = a.id.localeCompare(b.id);
-    }
-
-    return order === "desc" ? -cmp : cmp;
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Cursor helpers
 // ---------------------------------------------------------------------------
@@ -79,41 +50,6 @@ function tryEncodeCursor(data: CursorV1): string | null {
   } catch {
     return null;
   }
-}
-
-/** Apply cursor offset to a sorted power plant list. */
-function applyCursor(
-  sorted: PowerPlant[],
-  cursor: CursorV1,
-  sortField: SortField,
-  order: "asc" | "desc"
-): PowerPlant[] {
-  const cursorSortValue = cursor.s[sortField];
-  const cursorId = cursor.id;
-
-  const startIdx = sorted.findIndex((item) => {
-    if (sortField === "totalCapacityMw") {
-      const itemValue = item.totalCapacityMw;
-      const cmpVal = (cursorSortValue as number) ?? 0;
-      const diff = itemValue - cmpVal;
-      if (order === "asc") {
-        return diff > 0 || (diff === 0 && item.id > cursorId);
-      } else {
-        return diff < 0 || (diff === 0 && item.id > cursorId);
-      }
-    } else {
-      const itemValue = item[sortField] as string;
-      const cmpVal = (cursorSortValue as string) ?? "";
-      const cmp = itemValue.localeCompare(cmpVal);
-      if (order === "asc") {
-        return cmp > 0 || (cmp === 0 && item.id > cursorId);
-      } else {
-        return cmp < 0 || (cmp === 0 && item.id > cursorId);
-      }
-    }
-  });
-
-  return startIdx === -1 ? [] : sorted.slice(startIdx);
 }
 
 // ---------------------------------------------------------------------------
@@ -195,52 +131,20 @@ async function handler(req: Request): Promise<Response> {
 
   const filters = { state, fuelCategory, status, utilityId, baId, search };
 
-  let items: PowerPlant[];
-  let totalCount: number;
-  let hasMore: boolean;
+  // Keyset pagination in SQL: every page reads at most `limit + 1` rows (CG-382).
+  const [results, count] = await Promise.all([
+    loadPowerPlants({ filters, sort, order, limit: limit + 1, cursor }),
+    countPowerPlants(filters),
+  ]);
 
-  if (!cursor) {
-    // Use SQL-level pagination with accurate count
-    const [results, count] = await Promise.all([
-      loadPowerPlants({
-        filters,
-        sort,
-        order,
-        limit: limit + 1, // Fetch one extra to detect hasMore
-        offset: 0,
-      }),
-      countPowerPlants(filters),
-    ]);
-
-    hasMore = results.length > limit;
-    items = hasMore ? results.slice(0, limit) : results;
-    totalCount = count;
-  } else {
-    // Cursor-based pagination: use in-memory sort/pagination
-    const allPlants = await loadPowerPlants({ filters });
-
-    // Sort
-    const sorted = sortPlants(allPlants, sort, order);
-    totalCount = sorted.length;
-
-    // Apply cursor offset for next-page traversal
-    const afterCursor = applyCursor(sorted, cursor, sort, order);
-
-    // Slice page (fetch one extra to detect hasMore)
-    const page = afterCursor.slice(0, limit + 1);
-    hasMore = page.length > limit;
-    items = hasMore ? page.slice(0, limit) : page;
-  }
+  const hasMore = results.length > limit;
+  const items = hasMore ? results.slice(0, limit) : results;
 
   // Encode next cursor from last item on this page
   let nextCursor: string | null = null;
   if (hasMore && items.length > 0) {
     const last = items[items.length - 1];
-    nextCursor = tryEncodeCursor({
-      v: 1,
-      s: { [sort]: last[sort as keyof PowerPlant] },
-      id: last.id,
-    });
+    nextCursor = tryEncodeCursor(cursorFor(last, sort, "name"));
   }
 
   // Field projection
@@ -253,7 +157,7 @@ async function handler(req: Request): Promise<Response> {
 
   const data = requestedFields ? items.map((p) => projectFields(p, requestedFields)) : items;
 
-  const envelope = paginatedResponse(stripInternal(data), totalCount, nextCursor, limit);
+  const envelope = paginatedResponse(stripInternal(data), count, nextCursor, limit);
 
   return jsonResponse(envelope, 200, {
     "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",

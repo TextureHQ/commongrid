@@ -18,6 +18,7 @@ import {
 } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
 import { countTransmissionLines, loadTransmissionLines } from "@/lib/data/transmission-lines";
+import { cursorFor } from "@/lib/db/keyset";
 import type { TransmissionLine } from "@/types/transmission-lines";
 
 // ---------------------------------------------------------------------------
@@ -36,43 +37,6 @@ const querySchema = z.object({
   cursor: z.string().optional(),
 });
 
-type SortField = "owner" | "voltageClass" | "lengthMiles";
-
-function compareLengthMiles(a: number | null | undefined, b: number | null | undefined): number {
-  if (a === b) return 0;
-  if (a == null) return 1;
-  if (b == null) return -1;
-  return a - b;
-}
-
-// ---------------------------------------------------------------------------
-// Sorting
-// ---------------------------------------------------------------------------
-
-function sortLines(lines: TransmissionLine[], sortField: SortField, order: "asc" | "desc"): TransmissionLine[] {
-  return [...lines].sort((a, b) => {
-    let cmp: number;
-
-    if (sortField === "lengthMiles") {
-      cmp = compareLengthMiles(a.lengthMiles, b.lengthMiles);
-    } else {
-      cmp = (a[sortField] as string).localeCompare(b[sortField] as string);
-    }
-
-    // Secondary: owner (when not the primary sort key)
-    if (cmp === 0 && sortField !== "owner") {
-      cmp = a.owner.localeCompare(b.owner);
-    }
-
-    // Tertiary: id (tiebreaker)
-    if (cmp === 0) {
-      cmp = a.id.localeCompare(b.id);
-    }
-
-    return order === "desc" ? -cmp : cmp;
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Cursor helpers
 // ---------------------------------------------------------------------------
@@ -84,39 +48,6 @@ function tryEncodeCursor(data: CursorV1): string | null {
   } catch {
     return null;
   }
-}
-
-/** Apply cursor offset to a sorted transmission line list. */
-function applyCursor(
-  sorted: TransmissionLine[],
-  cursor: CursorV1,
-  sortField: SortField,
-  order: "asc" | "desc"
-): TransmissionLine[] {
-  const cursorSortValue = cursor.s[sortField];
-  const cursorId = cursor.id;
-
-  const startIdx = sorted.findIndex((item) => {
-    if (sortField === "lengthMiles") {
-      const diff = compareLengthMiles(item.lengthMiles, cursorSortValue as number | null | undefined);
-      if (order === "asc") {
-        return diff > 0 || (diff === 0 && item.id > cursorId);
-      } else {
-        return diff < 0 || (diff === 0 && item.id > cursorId);
-      }
-    } else {
-      const itemValue = item[sortField] as string;
-      const cmpVal = (cursorSortValue as string) ?? "";
-      const cmp = itemValue.localeCompare(cmpVal);
-      if (order === "asc") {
-        return cmp > 0 || (cmp === 0 && item.id > cursorId);
-      } else {
-        return cmp < 0 || (cmp === 0 && item.id > cursorId);
-      }
-    }
-  });
-
-  return startIdx === -1 ? [] : sorted.slice(startIdx);
 }
 
 // ---------------------------------------------------------------------------
@@ -173,52 +104,20 @@ async function handler(req: Request): Promise<Response> {
 
   const filters = { voltageClass, owner, status, search };
 
-  let items: TransmissionLine[];
-  let totalCount: number;
-  let hasMore: boolean;
+  // Keyset pagination in SQL: every page reads at most `limit + 1` rows (CG-382).
+  const [results, count] = await Promise.all([
+    loadTransmissionLines({ filters, sort, order, limit: limit + 1, cursor }),
+    countTransmissionLines(filters),
+  ]);
 
-  if (!cursor) {
-    // Use SQL-level pagination with accurate count
-    const [results, count] = await Promise.all([
-      loadTransmissionLines({
-        filters,
-        sort,
-        order,
-        limit: limit + 1, // Fetch one extra to detect hasMore
-        offset: 0,
-      }),
-      countTransmissionLines(filters),
-    ]);
-
-    hasMore = results.length > limit;
-    items = hasMore ? results.slice(0, limit) : results;
-    totalCount = count;
-  } else {
-    // Cursor-based pagination: use in-memory sort/pagination
-    const allLines = await loadTransmissionLines({ filters });
-
-    // Sort
-    const sorted = sortLines(allLines, sort, order);
-    totalCount = sorted.length;
-
-    // Apply cursor offset for next-page traversal
-    const afterCursor = applyCursor(sorted, cursor, sort, order);
-
-    // Slice page (fetch one extra to detect hasMore)
-    const page = afterCursor.slice(0, limit + 1);
-    hasMore = page.length > limit;
-    items = hasMore ? page.slice(0, limit) : page;
-  }
+  const hasMore = results.length > limit;
+  const items = hasMore ? results.slice(0, limit) : results;
 
   // Encode next cursor from last item on this page
   let nextCursor: string | null = null;
   if (hasMore && items.length > 0) {
     const last = items[items.length - 1];
-    nextCursor = tryEncodeCursor({
-      v: 1,
-      s: { [sort]: last[sort as keyof TransmissionLine] },
-      id: last.id,
-    });
+    nextCursor = tryEncodeCursor(cursorFor(last, sort, "owner"));
   }
 
   // Field projection
@@ -231,7 +130,7 @@ async function handler(req: Request): Promise<Response> {
 
   const data = requestedFields ? items.map((l) => projectFields(l, requestedFields)) : items;
 
-  const envelope = paginatedResponse(stripInternal(data), totalCount, nextCursor, limit);
+  const envelope = paginatedResponse(stripInternal(data), count, nextCursor, limit);
 
   return jsonResponse(envelope, 200, {
     "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",

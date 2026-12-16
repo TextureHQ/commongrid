@@ -18,6 +18,7 @@ import {
 } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
 import { countEVStations, loadEVStations } from "@/lib/data/ev-stations";
+import { cursorFor } from "@/lib/db/keyset";
 import type { EVStation } from "@/types/ev-charging";
 
 // ---------------------------------------------------------------------------
@@ -38,30 +39,6 @@ const querySchema = z.object({
   cursor: z.string().optional(),
 });
 
-type SortField = "stationName" | "city" | "state";
-
-// ---------------------------------------------------------------------------
-// Sorting
-// ---------------------------------------------------------------------------
-
-function sortStations(stations: EVStation[], sortField: SortField, order: "asc" | "desc"): EVStation[] {
-  return [...stations].sort((a, b) => {
-    let cmp = (a[sortField] as string).localeCompare(b[sortField] as string);
-
-    // Secondary: stationName (when not the primary sort key)
-    if (cmp === 0 && sortField !== "stationName") {
-      cmp = a.stationName.localeCompare(b.stationName);
-    }
-
-    // Tertiary: id (tiebreaker)
-    if (cmp === 0) {
-      cmp = a.id.localeCompare(b.id);
-    }
-
-    return order === "desc" ? -cmp : cmp;
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Cursor helpers
 // ---------------------------------------------------------------------------
@@ -73,26 +50,6 @@ function tryEncodeCursor(data: CursorV1): string | null {
   } catch {
     return null;
   }
-}
-
-/** Apply cursor offset to a sorted station list. */
-function applyCursor(sorted: EVStation[], cursor: CursorV1, sortField: SortField, order: "asc" | "desc"): EVStation[] {
-  const cursorSortValue = cursor.s[sortField] as string | undefined;
-  const cursorId = cursor.id;
-
-  const startIdx = sorted.findIndex((item) => {
-    const itemValue = item[sortField] as string;
-    const cmpVal = cursorSortValue ?? "";
-    const cmp = itemValue.localeCompare(cmpVal);
-
-    if (order === "asc") {
-      return cmp > 0 || (cmp === 0 && item.id > cursorId);
-    } else {
-      return cmp < 0 || (cmp === 0 && item.id > cursorId);
-    }
-  });
-
-  return startIdx === -1 ? [] : sorted.slice(startIdx);
 }
 
 // ---------------------------------------------------------------------------
@@ -168,52 +125,20 @@ async function handler(req: Request): Promise<Response> {
 
   const filters = { state, city, network, accessCode, statusCode, search };
 
-  let items: EVStation[];
-  let totalCount: number;
-  let hasMore: boolean;
+  // Keyset pagination in SQL: every page reads at most `limit + 1` rows (CG-382).
+  const [results, count] = await Promise.all([
+    loadEVStations({ filters, sort, order, limit: limit + 1, cursor }),
+    countEVStations(filters),
+  ]);
 
-  if (!cursor) {
-    // Use SQL-level pagination with accurate count
-    const [results, count] = await Promise.all([
-      loadEVStations({
-        filters,
-        sort,
-        order,
-        limit: limit + 1, // Fetch one extra to detect hasMore
-        offset: 0,
-      }),
-      countEVStations(filters),
-    ]);
-
-    hasMore = results.length > limit;
-    items = hasMore ? results.slice(0, limit) : results;
-    totalCount = count;
-  } else {
-    // Cursor-based pagination: use in-memory sort/pagination
-    const allStations = await loadEVStations({ filters });
-
-    // Sort
-    const sorted = sortStations(allStations, sort, order);
-    totalCount = sorted.length;
-
-    // Apply cursor offset for next-page traversal
-    const afterCursor = applyCursor(sorted, cursor, sort, order);
-
-    // Slice page (fetch one extra to detect hasMore)
-    const page = afterCursor.slice(0, limit + 1);
-    hasMore = page.length > limit;
-    items = hasMore ? page.slice(0, limit) : page;
-  }
+  const hasMore = results.length > limit;
+  const items = hasMore ? results.slice(0, limit) : results;
 
   // Encode next cursor from last item on this page
   let nextCursor: string | null = null;
   if (hasMore && items.length > 0) {
     const last = items[items.length - 1];
-    nextCursor = tryEncodeCursor({
-      v: 1,
-      s: { [sort]: last[sort] },
-      id: last.id,
-    });
+    nextCursor = tryEncodeCursor(cursorFor(last, sort, "stationName"));
   }
 
   // Field projection
@@ -226,7 +151,7 @@ async function handler(req: Request): Promise<Response> {
 
   const data = requestedFields ? items.map((s) => projectFields(s, requestedFields)) : items;
 
-  const envelope = paginatedResponse(stripInternal(data), totalCount, nextCursor, limit);
+  const envelope = paginatedResponse(stripInternal(data), count, nextCursor, limit);
 
   return jsonResponse(envelope, 200, {
     "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",

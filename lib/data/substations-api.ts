@@ -4,6 +4,7 @@
  * Reads from Postgres via Drizzle. Mirrors the power-plants-api pattern.
  */
 
+import type { CursorV1 } from "@/lib/api/pagination";
 import type { SubstationRecord } from "@/types/substations";
 
 // ---------------------------------------------------------------------------
@@ -32,6 +33,8 @@ export interface SubstationQueryOptions {
   order?: "asc" | "desc";
   limit?: number;
   offset?: number;
+  /** Keyset boundary: return rows strictly after this cursor (CG-382). */
+  cursor?: CursorV1 | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,6 +112,20 @@ async function loadFromDb(options?: SubstationQueryOptions): Promise<SubstationR
   const sortField = options?.sort ?? "name";
   const sortOrder = options?.order ?? "asc";
   const orderFn = sortOrder === "desc" ? desc : asc;
+
+  if (options?.cursor) {
+    const { cursorAfter } = await import("@/lib/db/keyset");
+    conditions.push(
+      cursorAfter(
+        options.cursor,
+        sortField,
+        sortOrder,
+        { name: substations.name, state: substations.state, maxVoltageKv: substations.maxVoltageKv },
+        "name",
+        substations.id
+      )
+    );
+  }
 
   const orderBy =
     sortField === "maxVoltageKv"

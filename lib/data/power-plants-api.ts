@@ -4,6 +4,7 @@
  * Reads from Postgres via Drizzle.
  */
 
+import type { CursorV1 } from "@/lib/api/pagination";
 import type { FuelCategory, PowerPlant } from "@/types/entities";
 
 // ---------------------------------------------------------------------------
@@ -28,6 +29,8 @@ export interface PowerPlantQueryOptions {
   order?: "asc" | "desc";
   limit?: number;
   offset?: number;
+  /** Keyset boundary: return rows strictly after this cursor (CG-382). */
+  cursor?: CursorV1 | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -95,6 +98,20 @@ async function loadFromDb(options?: PowerPlantQueryOptions): Promise<PowerPlant[
   const sortField = options?.sort ?? "name";
   const sortOrder = options?.order ?? "asc";
   const orderFn = sortOrder === "desc" ? desc : asc;
+
+  if (options?.cursor) {
+    const { cursorAfter } = await import("@/lib/db/keyset");
+    conditions.push(
+      cursorAfter(
+        options.cursor,
+        sortField,
+        sortOrder,
+        { name: powerPlants.name, totalCapacityMw: powerPlants.totalCapacityMw, state: powerPlants.state },
+        "name",
+        powerPlants.id
+      )
+    );
+  }
 
   const orderBy =
     sortField === "totalCapacityMw"
