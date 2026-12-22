@@ -13,13 +13,26 @@
  * Precedence:
  * 1. `process.env.NEXT_PUBLIC_APP_URL` (trimmed, trailing slashes stripped,
  *    must start with `http://` or `https://`).
- * 2. `https://${process.env.VERCEL_URL}` when VERCEL_URL is set and sane.
- * 3. Hardcoded fallback `https://commongrid.info`.
+ * 2. In production (`VERCEL_ENV === "production"`), prefer
+ *    `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` when valid, else
+ *    `https://commongrid.info` — never the ephemeral deployment-hash
+ *    `VERCEL_URL` (which can sit behind deployment protection).
+ * 3. Outside production (previews), `https://${process.env.VERCEL_URL}` when
+ *    set and sane.
+ * 4. Hardcoded fallback `https://commongrid.info`.
  */
 export function getAppUrl(): string {
   const raw = process.env.NEXT_PUBLIC_APP_URL?.trim();
   if (raw && (raw.startsWith("http://") || raw.startsWith("https://"))) {
     return raw.replace(/\/+$/, "");
+  }
+
+  if (process.env.VERCEL_ENV === "production") {
+    const prodUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+    if (prodUrl && !prodUrl.includes("undefined") && !prodUrl.startsWith("http")) {
+      return `https://${prodUrl.replace(/\/+$/, "")}`;
+    }
+    return "https://commongrid.info";
   }
 
   const vercelUrl = process.env.VERCEL_URL?.trim();
@@ -32,9 +45,14 @@ export function getAppUrl(): string {
 
 /**
  * Joins the canonical base URL with a path, normalizing leading slashes.
+ * Already-absolute `http://` / `https://` URLs are returned unchanged.
  */
 export function absoluteUrl(path: string): string {
+  const trimmed = path.trim();
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    return trimmed;
+  }
   const base = getAppUrl();
-  const normalized = path.startsWith("/") ? path : `/${path}`;
+  const normalized = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
   return `${base}${normalized}`;
 }

@@ -39,6 +39,10 @@ vi.mock("@/lib/mod/detect-change-type", () => ({
   detectChangeType: () => "update",
 }));
 
+vi.mock("@/lib/cache/entity-cache", () => ({
+  purgeEntityCache: vi.fn(() => Promise.resolve()),
+}));
+
 vi.mock("@/lib/notifications/create-notification", () => ({
   createNotification: vi.fn(() => Promise.resolve()),
 }));
@@ -48,7 +52,10 @@ vi.mock("@/lib/notifications/notify-followers", () => ({
 }));
 
 import { requireCurrentUser } from "@/lib/auth";
+import { purgeEntityCache } from "@/lib/cache/entity-cache";
 import { applyContribution, markContributionApplied } from "@/lib/mod/apply-contribution";
+import { createNotification } from "@/lib/notifications/create-notification";
+import { notifyEntityFollowers } from "@/lib/notifications/notify-followers";
 
 const mockContribution = (overrides: Record<string, unknown> = {}) => ({
   id: "contrib-1",
@@ -175,6 +182,26 @@ describe("POST /api/v1/mod/contributions/:id/review", () => {
         "contrib-1",
         expect.objectContaining({ status: "approved", reviewedBy: "moderator-1" })
       );
+      expect(purgeEntityCache).toHaveBeenCalledWith("program", "test-program", ["program-1"]);
+      expect(createNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          url: "/contributions",
+          data: expect.objectContaining({
+            entity_url: "https://commongrid.info/explore/programs/test-program",
+            contribution_url: "https://commongrid.info/contributions",
+          }),
+        })
+      );
+      expect(notifyEntityFollowers).toHaveBeenCalledWith(
+        "program",
+        "program-1",
+        "entity_change",
+        expect.objectContaining({
+          url: "/explore/programs/test-program",
+          data: expect.objectContaining({ entity_slug: "test-program" }),
+        }),
+        ["user-1"]
+      );
     });
 
     it("does not mark self_approved for return/request_changes even when ids match", async () => {
@@ -196,6 +223,7 @@ describe("POST /api/v1/mod/contributions/:id/review", () => {
 
       const actionRecord = capturedValues.find((v) => v.targetType === "contribution");
       expect(actionRecord?.metadata).not.toHaveProperty("self_approved");
+      expect(purgeEntityCache).not.toHaveBeenCalled();
     });
   });
 

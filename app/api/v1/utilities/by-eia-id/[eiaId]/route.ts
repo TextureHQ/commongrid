@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api/errors";
 import { generateRequestId, withApiMiddleware } from "@/lib/api/middleware";
 import { publicJsonResponse } from "@/lib/api/public-response";
 import type { RouteContext } from "@/lib/api/types";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import { getDb } from "@/lib/db/client";
 import { balancingAuthorities, isos, rtos, utilities } from "@/lib/db/schema";
 
@@ -18,7 +19,7 @@ import { balancingAuthorities, isos, rtos, utilities } from "@/lib/db/schema";
 // slug route.
 // ---------------------------------------------------------------------------
 
-const CACHE_CONTROL = "public, s-maxage=3600, stale-while-revalidate=86400";
+const CACHE_CONTROL = ENTITY_DETAIL_CACHE_CONTROL;
 
 async function handleGet(req: Request, ctx: RouteContext) {
   const eiaId = ctx.params?.eiaId;
@@ -41,7 +42,10 @@ async function handleGet(req: Request, ctx: RouteContext) {
     throw new ApiError("NOT_FOUND", `Utility with EIA ID '${eiaId}' not found`);
   }
 
-  const headers = { "Cache-Control": CACHE_CONTROL };
+  const headers = {
+    "Cache-Control": CACHE_CONTROL,
+    ...cacheTagHeaders(`utility:${utility.slug}`, [`utility:${utility.id}`, `utility:eia:${eiaId}`, "utilities"]),
+  };
 
   if (include) {
     const includes = include.split(",").map((i) => i.trim());

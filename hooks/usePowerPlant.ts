@@ -30,10 +30,10 @@ const fetcher = async (url: string): Promise<PowerPlant> => {
 
 export function usePowerPlant(slug: string | null | undefined): UsePowerPlantResult {
   const { data, error, mutate } = useSWR<PowerPlant>(slug ? `/api/v1/power-plants/${slug}` : null, fetcher, {
-    revalidateOnFocus: false,
+    revalidateOnFocus: true,
     revalidateOnReconnect: false,
-    // Cache for 24 hours (power plant data doesn't change often)
-    dedupingInterval: 86_400_000,
+    // Short client deduping so recently approved community edits appear promptly.
+    dedupingInterval: 30_000,
   });
 
   return {

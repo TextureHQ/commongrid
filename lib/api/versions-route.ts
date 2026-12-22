@@ -16,6 +16,7 @@ import type { NextRequest } from "next/server";
 import { ApiError, corsHeaders, jsonResponse, type RouteContext, withApiMiddleware } from "@/lib/api";
 import { generateRequestId } from "@/lib/api/middleware";
 import { stripInternal } from "@/lib/api/public-response";
+import { cacheTagHeaders } from "@/lib/cache/entity-cache";
 import { getDb } from "@/lib/db/client";
 import { entityVersions } from "@/lib/db/schema";
 import { getEntityTable } from "@/lib/mod/apply-contribution";
@@ -107,7 +108,7 @@ export function createVersionsRoute(config: VersionsRouteConfig) {
 
     const headers: Record<string, string> = {
       "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
-      "Cache-Tag": `${cacheTag}:${slug}:versions`,
+      ...cacheTagHeaders(`${cacheTag}:${slug}:versions`, [`${cacheTag}:${entity.id}:versions`]),
       ...corsHeaders(),
     };
 

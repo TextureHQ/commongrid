@@ -17,6 +17,7 @@ import {
   triggerContributionApproved,
   triggerContributionReturned,
 } from "@/lib/knock/workflows";
+import { resolveContributionEntityUrl, resolveContributorContributionUrl } from "@/lib/notifications/contribution-urls";
 import { flushTelemetry, reportError, withCronMonitor } from "@/lib/observability";
 
 const BATCH_SIZE = 100;
@@ -86,16 +87,22 @@ async function runNotificationRetry(): Promise<Response> {
 
       // Re-trigger the Knock workflow based on notification type
       const d = (notif.data as Record<string, unknown>) ?? {};
+      const entityType = (d.entity_type as string) ?? "";
+      const entitySlug = (d.entity_slug as string) ?? "";
+      const entityUrl = resolveContributionEntityUrl(entityType, entitySlug, d.entity_url as string | undefined);
+      const contributionUrl = resolveContributorContributionUrl(
+        notif.url ?? (d.contribution_url as string | undefined)
+      );
       let workflowRunId: string | null = null;
 
       switch (notif.type) {
         case "contribution_approved":
           workflowRunId = await triggerContributionApproved(notif.userId, {
             contributionId: (d.contribution_id as string) ?? notif.refId,
-            entityType: (d.entity_type as string) ?? "",
-            entitySlug: (d.entity_slug as string) ?? "",
-            entityUrl: (d.entity_url as string) ?? "",
-            contributionUrl: notif.url ?? `/contributions/${notif.refId}`,
+            entityType,
+            entitySlug,
+            entityUrl,
+            contributionUrl,
             moderatorComment: (d.moderator_comment as string) ?? null,
             changeSummary: notif.body ?? null,
           });
@@ -103,10 +110,10 @@ async function runNotificationRetry(): Promise<Response> {
         case "contribution_returned":
           workflowRunId = await triggerContributionReturned(notif.userId, {
             contributionId: (d.contribution_id as string) ?? notif.refId,
-            entityType: (d.entity_type as string) ?? "",
-            entitySlug: (d.entity_slug as string) ?? "",
-            entityUrl: (d.entity_url as string) ?? "",
-            contributionUrl: notif.url ?? `/contributions/${notif.refId}`,
+            entityType,
+            entitySlug,
+            entityUrl,
+            contributionUrl,
             moderatorComment: (d.moderator_comment as string) ?? null,
             changeSummary: notif.body ?? null,
           });
@@ -114,10 +121,10 @@ async function runNotificationRetry(): Promise<Response> {
         case "changes_requested":
           workflowRunId = await triggerChangesRequested(notif.userId, {
             contributionId: (d.contribution_id as string) ?? notif.refId,
-            entityType: (d.entity_type as string) ?? "",
-            entitySlug: (d.entity_slug as string) ?? "",
-            entityUrl: (d.entity_url as string) ?? "",
-            contributionUrl: notif.url ?? `/contributions/${notif.refId}`,
+            entityType,
+            entitySlug,
+            entityUrl,
+            contributionUrl,
             moderatorComment: (d.moderator_comment as string) ?? null,
             changeSummary: notif.body ?? null,
           });

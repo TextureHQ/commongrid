@@ -7,6 +7,7 @@ import { parseFieldsParam, selectFields, stripInternal } from "@/lib/api/public-
 import { jsonResponse, paginatedResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
 import { parseEnumFilterParam, UTILITY_SEGMENT_VALUES, UTILITY_STATUS_VALUES } from "@/lib/api/validation";
+import { cacheTagHeaders } from "@/lib/cache/entity-cache";
 import { getDb } from "@/lib/db/client";
 import { balancingAuthorities, isos, rtos, utilities } from "@/lib/db/schema";
 
@@ -366,6 +367,7 @@ async function handleDatabaseMode(params: DbFilterParams) {
   return jsonResponse(paginatedResponse(resultData, Number(count), nextCursor, limit), 200, {
     ...corsHeaders(),
     "Cache-Control": "public, s-maxage=300, stale-while-revalidate=600",
+    ...cacheTagHeaders("utilities"),
   });
 }
 

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
+import { purgeCacheTags } from "@/lib/cache/entity-cache";
 import { requireModerator } from "@/lib/mod/require-moderator";
 import { decideBatch } from "@/lib/mod/review-batches";
 
@@ -22,6 +23,7 @@ export async function submitBatchDecision(formData: FormData) {
 
   if (outcome === "reviewed") {
     if (decision === "approve") {
+      await purgeCacheTags(["utilities", "changelog", "search"]);
       revalidatePath("/changelog");
     }
     revalidatePath("/mod");

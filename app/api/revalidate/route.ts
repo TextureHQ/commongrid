@@ -8,7 +8,6 @@
  * Response: { revalidated: true, tag: string }
  */
 
-import { revalidateTag } from "next/cache";
 import { z } from "zod";
 
 import {
@@ -21,6 +20,7 @@ import {
   withTiming,
 } from "@/lib/api";
 import { validateApiKey } from "@/lib/api/auth";
+import { purgeCacheTags } from "@/lib/cache/entity-cache";
 
 // ---------------------------------------------------------------------------
 // Validation schema
@@ -62,7 +62,7 @@ export async function POST(req: Request): Promise<Response> {
 
           const { tag } = parsed.data;
 
-          revalidateTag(tag);
+          await purgeCacheTags(tag);
 
           return jsonResponse({ revalidated: true, tag }, 200);
         })

@@ -230,7 +230,16 @@ describe("POST /api/v1/contributions — mandatory review", () => {
       }),
       "contrib-1"
     );
-    expect(triggerContributionSubmitted).toHaveBeenCalledTimes(1);
+    expect(triggerContributionSubmitted).toHaveBeenCalledWith(
+      "author-1",
+      expect.objectContaining({
+        contributionId: "contrib-1",
+        entityType: "program",
+        entityUrl: expect.stringMatching(/^https:\/\/commongrid\.info\/explore\/programs\//),
+        contributionUrl: "https://commongrid.info/contributions",
+      }),
+      "contrib-1-submitted"
+    );
   });
 });
 

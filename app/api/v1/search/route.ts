@@ -100,6 +100,7 @@ async function handler(req: Request): Promise<Response> {
     {
       "Cache-Control": "public, s-maxage=30, stale-while-revalidate=120",
       "Cache-Tag": "search",
+      "Vercel-Cache-Tag": "search",
       ...corsHeaders(),
     }
   );

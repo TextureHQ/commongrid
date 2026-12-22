@@ -25,6 +25,7 @@ import { isKnockConfigured } from "@/lib/knock/client";
 import { triggerContributionSubmitted, triggerModNewContribution } from "@/lib/knock/workflows";
 import { EDIT_SUMMARY_MIN_LENGTH, getEntityTable } from "@/lib/mod/apply-contribution";
 import { normalizeOrganizationRefs } from "@/lib/mod/contribution-review-utils";
+import { CONTRIBUTIONS_DASHBOARD_PATH, resolveContributionEntityUrl } from "@/lib/notifications/contribution-urls";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -387,8 +388,8 @@ async function handlePost(req: Request, ctx: RouteContext) {
         contributionId: contribution.id,
         entityType: entity_type,
         entitySlug: entitySlug,
-        entityUrl: absoluteUrl(`/${entity_type}s/${entitySlug}`),
-        contributionUrl: absoluteUrl(`/contributions/${contribution.id}`),
+        entityUrl: resolveContributionEntityUrl(entity_type, entitySlug),
+        contributionUrl: absoluteUrl(CONTRIBUTIONS_DASHBOARD_PATH),
       },
       `${contribution.id}-submitted`
     );

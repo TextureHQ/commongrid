@@ -8,6 +8,7 @@
 import type { NextRequest } from "next/server";
 import { ApiError, jsonResponse, withApiMiddleware } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import { loadRateBySlug } from "@/lib/data/rate-structures";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ slug: string }> }): Promise<Response> {
@@ -21,8 +22,8 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ slug
     }
 
     return jsonResponse({ data: stripInternal(rate) }, 200, {
-      "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=3600",
-      "Cache-Tag": `rate:${rate.slug}`,
+      "Cache-Control": ENTITY_DETAIL_CACHE_CONTROL,
+      ...cacheTagHeaders(`rate:${rate.slug}`, [`rate:${rate.id}`, "rates"]),
     });
   })(req, { requestId: "" });
 }

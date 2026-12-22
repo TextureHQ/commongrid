@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ContentPage } from "@/components/ContentPage";
 import { InlineFieldEdit } from "@/components/contributions/InlineFieldEdit";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
+import { resolveEntityHref } from "@/lib/entity-href";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -111,15 +112,8 @@ function entityTypeIcon(et: string): IconName {
   return icons[et] ?? "Article";
 }
 
-function entityDetailHref(entityType: string, entitySlug: string): string {
-  const pathMap: Record<string, string> = {
-    power_plant: "power-plants",
-    ev_station: "ev-charging",
-    pricing_node: "pricing-nodes",
-    utility: "grid-operators",
-  };
-  const pathSegment = pathMap[entityType] ?? `${entityType.replace(/_/g, "-")}s`;
-  return `/${pathSegment}/${entitySlug}`;
+function entityDetailHref(entityType: string, entitySlug: string): string | null {
+  return resolveEntityHref(entityType, entitySlug);
 }
 
 // ---------------------------------------------------------------------------
@@ -335,12 +329,19 @@ export default function ContributionsDashboard() {
                             />
                           </div>
                           <div className="min-w-0">
-                            <Link
-                              href={entityDetailHref(contribution.entityType, contribution.entitySlug)}
-                              className="text-sm font-medium text-text-heading hover:text-brand-primary transition-colors"
-                            >
-                              {contribution.entitySlug}
-                            </Link>
+                            {(() => {
+                              const href = entityDetailHref(contribution.entityType, contribution.entitySlug);
+                              return href ? (
+                                <Link
+                                  href={href}
+                                  className="text-sm font-medium text-text-heading hover:text-brand-primary transition-colors"
+                                >
+                                  {contribution.entitySlug}
+                                </Link>
+                              ) : (
+                                <span className="text-sm font-medium text-text-heading">{contribution.entitySlug}</span>
+                              );
+                            })()}
                             <div className="text-xs text-text-muted mt-0.5">
                               {entityTypeLabel(contribution.entityType)} · {changeCount} field
                               {changeCount !== 1 ? "s" : ""}

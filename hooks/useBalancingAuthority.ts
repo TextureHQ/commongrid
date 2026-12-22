@@ -33,10 +33,10 @@ export function useBalancingAuthority(slug: string | null | undefined): UseBalan
     slug ? `/api/v1/balancing-authorities/${slug}` : null,
     fetcher,
     {
-      revalidateOnFocus: false,
+      revalidateOnFocus: true,
       revalidateOnReconnect: false,
-      // Cache for 24 hours (BA data doesn't change often)
-      dedupingInterval: 86_400_000,
+      // Short client deduping so recently approved community edits appear promptly.
+      dedupingInterval: 30_000,
     }
   );
 

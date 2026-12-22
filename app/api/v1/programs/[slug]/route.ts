@@ -13,6 +13,7 @@ import {
   withApiMiddleware,
 } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import { dbRowToProgram, loadProgramBySlug } from "@/lib/data/programs";
 
 // ---------------------------------------------------------------------------
@@ -31,8 +32,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     }
 
     const headers = {
-      "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=3600",
-      "Cache-Tag": `program:${slug}`,
+      "Cache-Control": ENTITY_DETAIL_CACHE_CONTROL,
+      ...cacheTagHeaders(`program:${slug}`, [`program:${program.id}`, "programs"]),
     };
 
     if (at) {
