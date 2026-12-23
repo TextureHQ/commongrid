@@ -30,10 +30,10 @@ const fetcher = async (url: string): Promise<Rto> => {
 
 export function useRto(slug: string | null | undefined): UseRtoResult {
   const { data, error, mutate } = useSWR<Rto>(slug ? `/api/v1/rtos/${slug}` : null, fetcher, {
-    revalidateOnFocus: false,
+    revalidateOnFocus: true,
     revalidateOnReconnect: false,
-    // Cache for 24 hours (RTO data doesn't change often)
-    dedupingInterval: 86_400_000,
+    // Short client deduping so recently approved community edits appear promptly.
+    dedupingInterval: 30_000,
   });
 
   return {

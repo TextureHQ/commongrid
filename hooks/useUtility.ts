@@ -34,10 +34,10 @@ const fetcher = async (url: string): Promise<Utility> => {
 
 export function useUtility(slug: string | null | undefined): UseUtilityResult {
   const { data, error, mutate } = useSWR<Utility>(slug ? `/api/v1/utilities/${slug}` : null, fetcher, {
-    revalidateOnFocus: false,
+    revalidateOnFocus: true,
     revalidateOnReconnect: false,
-    // Cache for 1 hour (utility data changes occasionally)
-    dedupingInterval: 3_600_000,
+    // Short client deduping so recently approved community edits appear promptly.
+    dedupingInterval: 30_000,
   });
 
   return {

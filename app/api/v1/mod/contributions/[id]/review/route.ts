@@ -21,12 +21,19 @@ import { ApiError } from "@/lib/api/errors";
 import { generateRequestId, withErrorHandling, withRequestId, withTiming } from "@/lib/api/middleware";
 import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
+import { purgeEntityCache } from "@/lib/cache/entity-cache";
+import { absoluteUrl } from "@/lib/config/app-url";
 import { getDb } from "@/lib/db/client";
 import { getPooledDb } from "@/lib/db/client-pooled";
 import { contributions, moderationActions, users } from "@/lib/db/schema";
 import { applyContribution, isKnownEntityType, markContributionApplied } from "@/lib/mod/apply-contribution";
 import { detectChangeType } from "@/lib/mod/detect-change-type";
 import { requireModerator } from "@/lib/mod/require-moderator";
+import {
+  CONTRIBUTIONS_DASHBOARD_PATH,
+  resolveContributionEntityUrl,
+  resolveNotificationEntityPath,
+} from "@/lib/notifications/contribution-urls";
 import { createNotification } from "@/lib/notifications/create-notification";
 import { notifyEntityFollowers } from "@/lib/notifications/notify-followers";
 
@@ -226,6 +233,8 @@ async function handlePost(req: Request, ctx: RouteContext) {
         `Version conflict: the entity was modified since this contribution was submitted (entity v${outcome.entityVersion}, contribution based on v${outcome.contributionVersion}).`
       );
     }
+
+    await purgeEntityCache(contribution.entityType, contribution.entitySlug, [contribution.entityId]);
   } else {
     // Return or request_changes — status, contributor stats and the audit
     // record commit together for the same reason the approve path does.
@@ -278,6 +287,10 @@ async function handlePost(req: Request, ctx: RouteContext) {
 
     const notifBody = comment ?? (action === "approve" ? "Your edit has been applied." : undefined);
 
+    const entityIdentifier = contribution.entitySlug ?? contribution.entityId;
+    const entityUrl = resolveContributionEntityUrl(contribution.entityType, entityIdentifier);
+    const contributionUrl = absoluteUrl(CONTRIBUTIONS_DASHBOARD_PATH);
+
     createNotification({
       userId: contribution.userId,
       type: notifType,
@@ -285,14 +298,14 @@ async function handlePost(req: Request, ctx: RouteContext) {
       refId: contributionId,
       title: notifTitle,
       body: notifBody,
-      url: `/contributions/${contributionId}`,
+      url: CONTRIBUTIONS_DASHBOARD_PATH,
       data: {
         entity_type: contribution.entityType,
         entity_id: contribution.entityId,
         entity_slug: contribution.entitySlug,
-        entity_url: `/${contribution.entityType}s/${contribution.entitySlug ?? contribution.entityId}`,
+        entity_url: entityUrl,
         contribution_id: contributionId,
-        contribution_url: `/contributions/${contributionId}`,
+        contribution_url: contributionUrl,
         moderator_comment: comment ?? null,
         action,
       },
@@ -311,10 +324,13 @@ async function handlePost(req: Request, ctx: RouteContext) {
         refId: contribution.entityId,
         title: `${contribution.entityType} updated`,
         body: contribution.editSummary,
-        url: `/${contribution.entityType}s/${contribution.entitySlug ?? contribution.entityId}`,
+        url:
+          resolveNotificationEntityPath(contribution.entityType, contribution.entitySlug ?? contribution.entityId) ??
+          "/explore",
         data: {
           entity_type: contribution.entityType,
           entity_id: contribution.entityId,
+          entity_slug: contribution.entitySlug,
           contribution_id: contributionId,
         },
       },

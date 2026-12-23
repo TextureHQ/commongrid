@@ -6,6 +6,7 @@
 
 import { ApiError, jsonResponse, type RouteContext, withApiMiddleware } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import { loadSubstationBySlug } from "@/lib/data/substations-api";
 
 export async function GET(req: Request, { params }: { params: Promise<{ slug: string }> }): Promise<Response> {
@@ -19,8 +20,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     }
 
     return jsonResponse({ data: stripInternal(row) }, 200, {
-      "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=3600",
-      "Cache-Tag": `substation:${slug}`,
+      "Cache-Control": ENTITY_DETAIL_CACHE_CONTROL,
+      ...cacheTagHeaders(`substation:${slug}`, ["substations"]),
     });
   })(req, { requestId: "" });
 }

@@ -6,6 +6,7 @@
 
 import { ApiError, jsonResponse, type RouteContext, withApiMiddleware } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import { loadTransmissionLineById } from "@/lib/data/transmission-lines";
 
 // ---------------------------------------------------------------------------
@@ -23,8 +24,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     }
 
     return jsonResponse({ data: stripInternal(line) }, 200, {
-      "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=3600",
-      "Cache-Tag": `transmission-line:${id}`,
+      "Cache-Control": ENTITY_DETAIL_CACHE_CONTROL,
+      ...cacheTagHeaders(`transmission-line:${id}`, ["transmission-lines"]),
     });
   })(req, { requestId: "" });
 }

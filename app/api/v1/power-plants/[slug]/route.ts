@@ -29,6 +29,7 @@ import {
   withApiMiddleware,
 } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import {
   dbRowToPowerPlant,
   isPlantCode,
@@ -56,8 +57,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     }
 
     const headers: Record<string, string> = {
-      "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=3600",
-      "Cache-Tag": `power-plant:${plant.slug}`,
+      "Cache-Control": ENTITY_DETAIL_CACHE_CONTROL,
+      ...cacheTagHeaders(`power-plant:${plant.slug}`, [`power-plant:${plant.id}`, "power-plants"]),
     };
 
     if (byPlantCode) {

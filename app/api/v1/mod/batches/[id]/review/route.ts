@@ -18,6 +18,7 @@ import { ApiError } from "@/lib/api/errors";
 import { generateRequestId, withErrorHandling, withRequestId, withTiming } from "@/lib/api/middleware";
 import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
+import { purgeCacheTags } from "@/lib/cache/entity-cache";
 import { requireModerator } from "@/lib/mod/require-moderator";
 import { decideBatch, getBatchById } from "@/lib/mod/review-batches";
 
@@ -71,6 +72,7 @@ async function handlePost(req: Request, ctx: RouteContext) {
   }
 
   if (decision === "approve") {
+    await purgeCacheTags(["utilities", "changelog", "search"]);
     try {
       revalidatePath("/changelog");
     } catch {

@@ -33,10 +33,10 @@ export function useTransmissionLine(slug: string | null | undefined): UseTransmi
     slug ? `/api/v1/transmission-lines/${slug}` : null,
     fetcher,
     {
-      revalidateOnFocus: false,
+      revalidateOnFocus: true,
       revalidateOnReconnect: false,
-      // Cache for 24 hours (transmission line data doesn't change often)
-      dedupingInterval: 86_400_000,
+      // Short client deduping so recently approved community edits appear promptly.
+      dedupingInterval: 30_000,
     }
   );
 

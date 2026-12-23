@@ -30,10 +30,10 @@ const fetcher = async (url: string): Promise<Program> => {
 
 export function useProgram(slug: string | null | undefined): UseProgramResult {
   const { data, error, mutate } = useSWR<Program>(slug ? `/api/v1/programs/${slug}` : null, fetcher, {
-    revalidateOnFocus: false,
+    revalidateOnFocus: true,
     revalidateOnReconnect: false,
-    // Cache for 24 hours (programs don't change often)
-    dedupingInterval: 86_400_000,
+    // Short client deduping so recently approved community edits appear promptly.
+    dedupingInterval: 30_000,
   });
 
   return {

@@ -165,7 +165,8 @@ describe("createNotification", () => {
         contributionId: "contrib-1",
         entityType: "utility",
         entitySlug: "pge",
-        entityUrl: "/utilities/pge",
+        entityUrl: "https://commongrid.info/grid-operators/pge",
+        contributionUrl: "https://commongrid.info/contributions",
         moderatorComment: "Great edit!",
       })
     );

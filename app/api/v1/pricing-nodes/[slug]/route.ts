@@ -14,6 +14,7 @@ import {
   withApiMiddleware,
 } from "@/lib/api";
 import { stripInternal } from "@/lib/api/public-response";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import { dbRowToPricingNode, loadPricingNodeBySlug } from "@/lib/data/pricing-nodes";
 
 // ---------------------------------------------------------------------------
@@ -32,8 +33,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     }
 
     const headers = {
-      "Cache-Control": "public, s-maxage=86400, stale-while-revalidate=3600",
-      "Cache-Tag": `pricing-node:${slug}`,
+      "Cache-Control": ENTITY_DETAIL_CACHE_CONTROL,
+      ...cacheTagHeaders(`pricing-node:${slug}`, [`pricing-node:${node.id}`, "pricing-nodes"]),
       ...corsHeaders(),
     };
 

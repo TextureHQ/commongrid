@@ -12,6 +12,7 @@ import { generateRequestId, withApiMiddleware } from "@/lib/api/middleware";
 import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
 import { parseOptionalEnumParam } from "@/lib/api/validation";
+import { cacheTagHeaders } from "@/lib/cache/entity-cache";
 import { fetchChangelogFeed } from "@/lib/data/changelog-feed";
 import type { ChangelogOperation } from "@/types/changelog";
 
@@ -40,7 +41,7 @@ async function handleGet(req: Request, _ctx: RouteContext) {
       ? "public, s-maxage=60, stale-while-revalidate=300"
       : "public, s-maxage=300, stale-while-revalidate=3600";
 
-  return jsonResponse(feed, 200, { ...corsHeaders(), "Cache-Control": cacheControl });
+  return jsonResponse(feed, 200, { ...corsHeaders(), "Cache-Control": cacheControl, ...cacheTagHeaders("changelog") });
 }
 
 const handler = withApiMiddleware(handleGet);

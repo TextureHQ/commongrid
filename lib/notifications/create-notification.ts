@@ -13,6 +13,7 @@ import type { ExtractTablesWithRelations } from "drizzle-orm";
 import { eq } from "drizzle-orm";
 import type { NeonHttpQueryResultHKT } from "drizzle-orm/neon-http";
 import type { PgTransaction } from "drizzle-orm/pg-core";
+import { absoluteUrl } from "@/lib/config/app-url";
 import { getDb } from "@/lib/db/client";
 import { notifications } from "@/lib/db/schema";
 import { isKnockConfigured } from "@/lib/knock/client";
@@ -23,6 +24,7 @@ import {
   triggerDiscussionActivity,
   triggerEntityUpdated,
 } from "@/lib/knock/workflows";
+import { resolveContributionEntityUrl, resolveContributorContributionUrl } from "./contribution-urls";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -153,35 +155,39 @@ export async function createNotifications(
  */
 async function triggerKnockForNotification(params: CreateNotificationParams): Promise<string | null> {
   const d = params.data ?? {};
+  const entityType = (d.entity_type as string) ?? "";
+  const entitySlug = (d.entity_slug as string) ?? "";
+  const entityUrl = resolveContributionEntityUrl(entityType, entitySlug, d.entity_url as string | undefined);
+  const contributionUrl = resolveContributorContributionUrl(params.url ?? (d.contribution_url as string | undefined));
 
   switch (params.type) {
     case "contribution_approved":
       return triggerContributionApproved(params.userId, {
         contributionId: (d.contribution_id as string) ?? params.refId,
-        entityType: (d.entity_type as string) ?? "",
-        entitySlug: (d.entity_slug as string) ?? "",
-        entityUrl: (d.entity_url as string) ?? "",
-        contributionUrl: params.url ?? `/contributions/${params.refId}`,
+        entityType,
+        entitySlug,
+        entityUrl,
+        contributionUrl,
         moderatorComment: (d.moderator_comment as string) ?? null,
         changeSummary: params.body ?? null,
       });
     case "contribution_returned":
       return triggerContributionReturned(params.userId, {
         contributionId: (d.contribution_id as string) ?? params.refId,
-        entityType: (d.entity_type as string) ?? "",
-        entitySlug: (d.entity_slug as string) ?? "",
-        entityUrl: (d.entity_url as string) ?? "",
-        contributionUrl: params.url ?? `/contributions/${params.refId}`,
+        entityType,
+        entitySlug,
+        entityUrl,
+        contributionUrl,
         moderatorComment: (d.moderator_comment as string) ?? null,
         changeSummary: params.body ?? null,
       });
     case "changes_requested":
       return triggerChangesRequested(params.userId, {
         contributionId: (d.contribution_id as string) ?? params.refId,
-        entityType: (d.entity_type as string) ?? "",
-        entitySlug: (d.entity_slug as string) ?? "",
-        entityUrl: (d.entity_url as string) ?? "",
-        contributionUrl: params.url ?? `/contributions/${params.refId}`,
+        entityType,
+        entitySlug,
+        entityUrl,
+        contributionUrl,
         moderatorComment: (d.moderator_comment as string) ?? null,
         changeSummary: params.body ?? null,
       });
@@ -202,23 +208,26 @@ async function triggerKnockForBatchNotification(
 
   switch (notification.type) {
     case "entity_followed_update":
-    case "entity_updated":
+    case "entity_updated": {
+      const entityType = (d.entity_type as string) ?? "";
+      const entitySlug = (d.entity_slug as string) ?? "";
       await triggerEntityUpdated(recipientIds, {
         entityId: (d.entity_id as string) ?? notification.refId,
-        entityType: (d.entity_type as string) ?? "",
-        entitySlug: (d.entity_slug as string) ?? "",
-        entityUrl: notification.url ?? "",
+        entityType,
+        entitySlug,
+        entityUrl: resolveContributionEntityUrl(entityType, entitySlug, notification.url),
         editSummary: notification.body ?? "",
         contributorName: (d.contributor_name as string) ?? null,
       });
       break;
+    }
     case "discussion_reply":
       await triggerDiscussionActivity(recipientIds, {
         threadId: (d.thread_id as string) ?? notification.refId,
         postId: (d.post_id as string) ?? "",
         entityType: (d.entity_type as string) ?? "",
         entitySlug: (d.entity_slug as string) ?? "",
-        threadUrl: notification.url ?? "",
+        threadUrl: notification.url ? absoluteUrl(notification.url) : "",
         postPreview: notification.body ?? "",
         authorName: (d.author_name as string) ?? "Unknown",
       });

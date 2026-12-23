@@ -54,6 +54,8 @@
     "@texturehq/edges-tokens": "^0.4.3",
     "@upstash/ratelimit": "^2.2.0",
     "@upstash/redis": "^1.39.0",
+    "@vercel/analytics": "^2.0.1",
+    "@vercel/functions": "^4.0.7",
     "drizzle-orm": "^0.45.3",
     "fuse.js": "^7.5.0",
     "next": "15.5.28",
@@ -68,8 +70,7 @@
     "swr": "^2.5.1",
     "tailwindcss": "^4.3.3",
     "ws": "^8.21.3",
-    "zod": "^4.6.5",
-    "@vercel/analytics": "^2.0.1"
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.5.14",

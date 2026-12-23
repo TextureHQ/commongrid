@@ -135,6 +135,7 @@ async function handler(req: Request): Promise<Response> {
   return jsonResponse(envelope, 200, {
     "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300",
     "Cache-Tag": "transmission-lines",
+    "Vercel-Cache-Tag": "transmission-lines",
   });
 }
 

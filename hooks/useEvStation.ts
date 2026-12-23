@@ -30,10 +30,10 @@ const fetcher = async (url: string): Promise<EVStation> => {
 
 export function useEvStation(slug: string | null | undefined): UseEvStationResult {
   const { data, error, mutate } = useSWR<EVStation>(slug ? `/api/v1/ev-stations/${slug}` : null, fetcher, {
-    revalidateOnFocus: false,
+    revalidateOnFocus: true,
     revalidateOnReconnect: false,
-    // Cache for 24 hours (EV station data doesn't change often)
-    dedupingInterval: 86_400_000,
+    // Short client deduping so recently approved community edits appear promptly.
+    dedupingInterval: 30_000,
   });
 
   return {

@@ -5,6 +5,7 @@ import { generateRequestId, withApiMiddleware } from "@/lib/api/middleware";
 import { parseAtParam, pointInTimeJsonResponse } from "@/lib/api/point-in-time";
 import { publicJsonResponse } from "@/lib/api/public-response";
 import type { RouteContext } from "@/lib/api/types";
+import { cacheTagHeaders, ENTITY_DETAIL_CACHE_CONTROL } from "@/lib/cache/entity-cache";
 import { getDb } from "@/lib/db/client";
 import { balancingAuthorities, isos, rtos, utilities } from "@/lib/db/schema";
 
@@ -32,7 +33,7 @@ import { balancingAuthorities, isos, rtos, utilities } from "@/lib/db/schema";
 // would force them to follow a second request.
 // ---------------------------------------------------------------------------
 
-const CACHE_CONTROL = "public, s-maxage=3600, stale-while-revalidate=86400";
+const CACHE_CONTROL = ENTITY_DETAIL_CACHE_CONTROL;
 
 const REDIRECT_STATUSES = new Set(["MERGED", "ACQUIRED"]);
 
@@ -109,7 +110,10 @@ async function handleGet(req: Request, ctx: RouteContext) {
       at,
       label: "Utility",
       slug: initial.slug,
-      headers: { "Cache-Control": CACHE_CONTROL, "Cache-Tag": `utility:${slug}` },
+      headers: {
+        "Cache-Control": CACHE_CONTROL,
+        ...cacheTagHeaders(`utility:${initial.slug}`, [`utility:${slug}`, `utility:${initial.id}`, "utilities"]),
+      },
       fields,
     });
   }
@@ -148,6 +152,16 @@ async function handleGet(req: Request, ctx: RouteContext) {
       extraHeaders.Link = `</api/v1/utilities/${current.slug}>; rel="canonical"`;
     }
   }
+
+  Object.assign(
+    extraHeaders,
+    cacheTagHeaders(`utility:${utility.slug}`, [
+      `utility:${utility.id}`,
+      slug !== utility.slug ? `utility:${slug}` : null,
+      initial.slug !== utility.slug ? `utility:${initial.slug}` : null,
+      "utilities",
+    ])
+  );
 
   if (include) {
     const includes = include.split(",").map((i) => i.trim());
