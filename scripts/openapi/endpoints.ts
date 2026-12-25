@@ -218,6 +218,50 @@ export const ENDPOINTS: EndpointDef[] = [
     has404: true,
   },
   {
+    path: "/utilities/{slug}/reliability",
+    method: "get",
+    operationId: "getUtilityReliability",
+    summary: "List reliability indices reported by a utility",
+    description:
+      "Returns the SAIDI, SAIFI and CAIDI indices the utility reported on the EIA-861 Reliability schedule, newest year first, with one entry per state, data year and reporting standard. SAIDI is minutes of interruption per customer per year, SAIFI is interruptions per customer per year, and CAIDI is minutes per interruption. Each is given with and without major event days (MED); the loss-of-supply-removed figures exist only under the IEEE standard. Returns an empty list for utilities that do not report the schedule.",
+    tag: "Utilities",
+    parameters: [SLUG_REF],
+    response: {
+      kind: "raw",
+      schema: {
+        type: "object",
+        properties: {
+          data: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                state: { type: "string" },
+                dataYear: { type: "integer" },
+                standard: { type: "string", enum: ["ieee", "other"] },
+                saidiWithMed: { type: "number", nullable: true },
+                saifiWithMed: { type: "number", nullable: true },
+                caidiWithMed: { type: "number", nullable: true },
+                saidiWithoutMed: { type: "number", nullable: true },
+                saifiWithoutMed: { type: "number", nullable: true },
+                caidiWithoutMed: { type: "number", nullable: true },
+                saidiLossOfSupplyRemoved: { type: "number", nullable: true },
+                saifiLossOfSupplyRemoved: { type: "number", nullable: true },
+                caidiLossOfSupplyRemoved: { type: "number", nullable: true },
+                customerCount: { type: "integer", nullable: true },
+                highestDistributionVoltageKv: { type: "number", nullable: true },
+                outagesRecordedAutomatically: { type: "boolean", nullable: true },
+                inactiveAccountsIncluded: { type: "boolean", nullable: true },
+                momentaryInterruptionDefinition: { type: "string", nullable: true, enum: ["L", "F", "O", null] },
+              },
+            },
+          },
+        },
+      },
+    },
+    has404: true,
+  },
+  {
     path: "/utilities/resolve",
     method: "post",
     operationId: "resolveUtility",

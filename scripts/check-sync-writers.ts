@@ -44,6 +44,9 @@ const ALLOWLIST = new Map<string, string>([
   // Power-plant interconnections are a join table, not a contributable entity.
   ["sync-power-plant-interconnections.ts", "power_plant_interconnection is not community-editable"],
 
+  // Utility reliability rows are EIA-861 survey figures, not a contributable entity.
+  ["sync-utility-reliability.ts", "utility_reliability is not community-editable"],
+
   // One-off geometry backfill for the non-contributable territories table.
   ["backfill-service-territory-geoms.ts", "one-time territory geometry backfill"],
 

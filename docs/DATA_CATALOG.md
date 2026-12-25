@@ -114,6 +114,20 @@
 | **License** | Public domain (US government data) + ISO public reference data |
 | **How We Get It** | `sync:pricing-nodes` script fetches CAISO pnode data, cross-references with EIA-860 plants, and adds curated hub/zone/SUBLAP centroids |
 
+### 7. Utility Reliability
+
+| Field | Value |
+|-------|-------|
+| **Description** | Distribution reliability indices each utility reports on the EIA-861 Reliability schedule: SAIDI (minutes of interruption per customer per year), SAIFI (interruptions per customer per year) and CAIDI (minutes per interruption), each with and without major event days. One row per utility, state, data year and reporting standard (IEEE 1366 or other). |
+| **Record Count** | ~13,200 rows for ~1,220 utilities, 2013 onward (about 900 utilities report each year) |
+| **Schema** | `eiaId`, `state`, `dataYear`, `standard` (ieee/other), `saidiWithMed`, `saifiWithMed`, `caidiWithMed`, `saidiWithoutMed`, `saifiWithoutMed`, `caidiWithoutMed`, `saidiLossOfSupplyRemoved`, `saifiLossOfSupplyRemoved`, `caidiLossOfSupplyRemoved` (IEEE only), `customerCount`, `highestDistributionVoltageKv`, `outagesRecordedAutomatically`, `inactiveAccountsIncluded`, `momentaryInterruptionDefinition` (other standard only) |
+| **Source** | EIA Form 861, Reliability file |
+| **Format** | Postgres (`utility_reliability`), API (`/api/v1/utilities/{slug}/reliability`) |
+| **Coverage** | US states and territories; only utilities that file the full EIA-861 report the schedule |
+| **Update Frequency** | Annual (EIA releases in early October and revises earlier years) |
+| **License** | Public domain |
+| **How We Get It** | `sync:utility-reliability` downloads every annual EIA-861 ZIP from 2013 and upserts by utility, state, year and standard. Rows join to utilities on the EIA utility number. |
+
 ### Data Sources Currently In Use
 
 | Source | URL | What We Use It For |
@@ -585,7 +599,7 @@ Each ISO/RTO publishes its own market and operational data. These are the author
 | **Coverage** | US (utilities reporting to EIA-861) |
 | **Update Frequency** | Annual |
 | **License** | Public domain |
-| **Notes** | Primary source for standardized US utility reliability metrics. Data quality varies — some utilities report with and without major event days separately. |
+| **Notes** | ✅ **Available** — see [Utility Reliability](#7-utility-reliability). Primary source for standardized US utility reliability metrics. Data quality varies — some utilities report with and without major event days separately. |
 
 #### DOE OE-417 Electric Emergency and Disturbance Reports
 | Field | Value |

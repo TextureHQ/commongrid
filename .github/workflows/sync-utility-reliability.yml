@@ -1,0 +1,28 @@
+name: Sync Utility Reliability
+
+on:
+  schedule:
+    - cron: '0 12 1 11,1 *' # Nov 1 and Jan 1 at noon UTC (EIA-861 releases in early October and is revised into December)
+  workflow_dispatch: {} # Manual trigger
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    # Opt into the commongrid-data-sync GitHub Environment so DATABASE_URL
+    # (an environment secret, not a repo secret) resolves at runtime. The
+    # environment's deployment-branch policy restricts it to `main`, so
+    # pull_request triggers can never read the credential (public-repo
+    # exfiltration guard).
+    environment: commongrid-data-sync
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Sync EIA-861 reliability → Postgres
+        env:
+          # Required: the sync upserts utility_reliability rows directly.
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: npx tsx scripts/sync-utility-reliability.ts
