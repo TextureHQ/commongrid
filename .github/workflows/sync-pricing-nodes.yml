@@ -30,6 +30,10 @@ jobs:
       - run: npm ci
       - name: Sync pricing nodes
         run: npx tsx scripts/sync-pricing-nodes.ts
+        env:
+          # Required: the sync reads power-plant coordinates from Postgres and
+          # publishes pricing nodes to it.
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
       # scripts/copy-pricing-nodes.mjs was deleted in af95fee when the list
       # pages moved to server-driven API hooks and public/data/pricing-nodes.json
       # stopped being served to the client. This workflow kept calling it and
