@@ -7,16 +7,36 @@
  * See LDR-63: Enhanced API keys — CRUD endpoints for developer API key management
  */
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { corsHeaders } from "@/lib/api/cors";
+import { validateDeveloperScopes } from "@/lib/api/developer-scopes";
 import { ApiError } from "@/lib/api/errors";
 import { generateRequestId, withErrorHandling, withRequestId, withTiming } from "@/lib/api/middleware";
 import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
 import { requireCurrentUser } from "@/lib/auth";
 import { getDb } from "@/lib/db/client";
-import { apiKeys } from "@/lib/db/schema";
+import { type ApiKeySelect, apiKeys } from "@/lib/db/schema/api-keys";
+
+function toPublicApiKey(row: ApiKeySelect) {
+  return {
+    id: row.id,
+    name: row.name,
+    keyPrefix: row.keyPrefix,
+    scopes: row.scopes,
+    tier: row.tier,
+    appName: row.appName,
+    appUrl: row.appUrl,
+    useCase: row.useCase,
+    description: row.description,
+    isActive: row.isActive,
+    lastUsedAt: row.lastUsedAt,
+    lastUsedEndpoint: row.lastUsedEndpoint,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Helper: fetch key and verify ownership
@@ -54,7 +74,18 @@ async function handlePatch(req: Request, ctx: RouteContext) {
     throw new ApiError("BAD_REQUEST", "Cannot update a revoked key.");
   }
 
-  const body = await req.json();
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new ApiError("BAD_REQUEST", "Request body must be a JSON object.");
+    }
+    body = parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError("BAD_REQUEST", "Request body must be valid JSON.");
+  }
+
   const { name, app_name, scopes } = body;
 
   // At least one field must be provided
@@ -79,16 +110,17 @@ async function handlePatch(req: Request, ctx: RouteContext) {
   }
 
   if (scopes !== undefined) {
-    if (!Array.isArray(scopes) || scopes.length === 0) {
-      throw new ApiError("VALIDATION_ERROR", "scopes must be a non-empty array.", { field: "scopes" });
-    }
-    updates.scopes = scopes;
+    updates.scopes = validateDeveloperScopes(scopes);
   }
 
   const db = getDb();
-  const [updated] = await db.update(apiKeys).set(updates).where(eq(apiKeys.id, keyId)).returning();
+  const [updated] = await db
+    .update(apiKeys)
+    .set(updates)
+    .where(and(eq(apiKeys.id, keyId), eq(apiKeys.userId, user.id)))
+    .returning();
 
-  return jsonResponse({ data: updated }, 200, {
+  return jsonResponse({ data: toPublicApiKey(updated) }, 200, {
     ...corsHeaders(),
     "X-Request-Id": ctx.requestId,
   });
@@ -112,7 +144,10 @@ async function handleDelete(_req: Request, ctx: RouteContext) {
   }
 
   const db = getDb();
-  await db.update(apiKeys).set({ isActive: false }).where(eq(apiKeys.id, keyId));
+  await db
+    .update(apiKeys)
+    .set({ isActive: false })
+    .where(and(eq(apiKeys.id, keyId), eq(apiKeys.userId, user.id)));
 
   return jsonResponse({ data: { id: keyId, revoked: true } }, 200, { ...corsHeaders(), "X-Request-Id": ctx.requestId });
 }

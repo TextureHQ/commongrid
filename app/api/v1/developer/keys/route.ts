@@ -12,13 +12,14 @@ import { and, desc, eq } from "drizzle-orm";
 import type { NextRequest } from "next/server";
 import { hashApiKey } from "@/lib/api/auth";
 import { corsHeaders } from "@/lib/api/cors";
+import { validateDeveloperScopes } from "@/lib/api/developer-scopes";
 import { ApiError } from "@/lib/api/errors";
 import { generateRequestId, withErrorHandling, withRequestId, withTiming } from "@/lib/api/middleware";
 import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
 import { requireCurrentUser } from "@/lib/auth";
 import { getDb } from "@/lib/db/client";
-import { apiKeys } from "@/lib/db/schema";
+import { type ApiKeySelect, apiKeys } from "@/lib/db/schema/api-keys";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -36,16 +37,24 @@ const VALID_USE_CASES = [
   "other",
 ] as const;
 
-const VALID_SCOPES = [
-  "utilities:read",
-  "power_plants:read",
-  "ev_stations:read",
-  "territories:read",
-  "transmission_lines:read",
-  "pricing_nodes:read",
-  "programs:read",
-  "*:read",
-] as const;
+function toPublicApiKey(row: ApiKeySelect) {
+  return {
+    id: row.id,
+    name: row.name,
+    keyPrefix: row.keyPrefix,
+    scopes: row.scopes,
+    tier: row.tier,
+    appName: row.appName,
+    appUrl: row.appUrl,
+    useCase: row.useCase,
+    description: row.description,
+    isActive: row.isActive,
+    lastUsedAt: row.lastUsedAt,
+    lastUsedEndpoint: row.lastUsedEndpoint,
+    expiresAt: row.expiresAt,
+    createdAt: row.createdAt,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // GET /api/v1/developer/keys — List user's API keys
@@ -87,7 +96,18 @@ async function handlePost(req: Request, ctx: RouteContext) {
   const user = await requireCurrentUser();
   const db = getDb();
 
-  const body = await req.json();
+  let body: Record<string, unknown>;
+  try {
+    const parsed: unknown = await req.json();
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new ApiError("BAD_REQUEST", "Request body must be a JSON object.");
+    }
+    body = parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError("BAD_REQUEST", "Request body must be valid JSON.");
+  }
+
   const { name, app_name, app_url, use_case, description, scopes: requestedScopes, expires_in_days } = body;
 
   // --- Validation ---
@@ -96,7 +116,7 @@ async function handlePost(req: Request, ctx: RouteContext) {
     throw new ApiError("VALIDATION_ERROR", "app_name is required.", { field: "app_name" });
   }
 
-  if (!use_case || !VALID_USE_CASES.includes(use_case)) {
+  if (typeof use_case !== "string" || !VALID_USE_CASES.includes(use_case as (typeof VALID_USE_CASES)[number])) {
     throw new ApiError("VALIDATION_ERROR", `use_case must be one of: ${VALID_USE_CASES.join(", ")}`, {
       field: "use_case",
     });
@@ -108,18 +128,8 @@ async function handlePost(req: Request, ctx: RouteContext) {
     });
   }
 
-  // Validate scopes if provided
-  const scopes = requestedScopes ?? ["*:read"];
-  if (!Array.isArray(scopes) || scopes.length === 0) {
-    throw new ApiError("VALIDATION_ERROR", "scopes must be a non-empty array.", { field: "scopes" });
-  }
-  for (const scope of scopes) {
-    if (!VALID_SCOPES.includes(scope as (typeof VALID_SCOPES)[number])) {
-      throw new ApiError("VALIDATION_ERROR", `Invalid scope "${scope}". Valid scopes: ${VALID_SCOPES.join(", ")}`, {
-        field: "scopes",
-      });
-    }
-  }
+  // Validate scopes against the read-only self-service allowlist
+  const scopes = validateDeveloperScopes(requestedScopes ?? ["*:read"]);
 
   // Check active key count limit
   const activeKeys = await db
@@ -140,10 +150,10 @@ async function handlePost(req: Request, ctx: RouteContext) {
   const keyHash = hashApiKey(rawKey);
   const keyPrefix = rawKey.slice(0, 11); // "cg_" + first 8 UUID chars
 
-  const keyName = name ?? `${app_name.trim()} key`;
+  const keyName = typeof name === "string" ? name : `${app_name.trim()} key`;
 
   let expiresAt: Date | null = null;
-  if (expires_in_days && typeof expires_in_days === "number" && expires_in_days > 0) {
+  if (typeof expires_in_days === "number" && Number.isFinite(expires_in_days) && expires_in_days > 0) {
     expiresAt = new Date(Date.now() + expires_in_days * 24 * 60 * 60 * 1000);
   }
 
@@ -158,7 +168,7 @@ async function handlePost(req: Request, ctx: RouteContext) {
       userId: user.id,
       tier: "registered",
       appName: app_name.trim(),
-      appUrl: app_url?.trim() || null,
+      appUrl: typeof app_url === "string" ? app_url.trim() || null : null,
       useCase: use_case,
       description: description.trim(),
       expiresAt,
@@ -168,7 +178,7 @@ async function handlePost(req: Request, ctx: RouteContext) {
   return jsonResponse(
     {
       data: {
-        ...created,
+        ...toPublicApiKey(created),
         // The full key is returned ONCE at creation time — never stored or returned again
         key: rawKey,
       },
