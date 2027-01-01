@@ -21,13 +21,34 @@ export type AuthResult = {
   valid: boolean;
   /** Human-readable key name (for logs / AuthContext.identity). */
   identity?: string;
-  /** Primary key of the `api_keys` row — usage tracking / rate-limit identity. */
+  /** Primary key of the `api_keys` row — usage tracking / server-key rate-limit identity. */
   apiKeyId?: string;
+  /** Owning user ID when the key belongs to a developer account (`null` for server-provisioned keys). */
+  userId?: string | null;
   /** Rate-limit tier from the key (`registered` | `bulk`). */
   tier?: ApiKeyTier;
   scopes?: string[];
   error?: string;
 };
+
+// ---------------------------------------------------------------------------
+// Ban status
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns true if the user currently has an active ban or account soft-delete.
+ *
+ * Soft-deleted Clerk accounts have `bannedAt` set with `bannedUntil = null`
+ * and `banReason = "account_deleted"`. Temporary suspensions expire once
+ * `bannedUntil <= now`.
+ */
+export function isUserBanned(
+  user: { bannedAt?: Date | null; bannedUntil?: Date | null },
+  now: Date = new Date()
+): boolean {
+  if (!user.bannedAt) return false;
+  return !user.bannedUntil || user.bannedUntil > now;
+}
 
 // ---------------------------------------------------------------------------
 // Key hashing
@@ -91,8 +112,9 @@ export function parseBearerToken(authHeader: string): string | null {
 /**
  * Validates a Bearer API key from an Authorization header.
  *
- * Performs a database lookup by hash, checks expiry and active status,
- * and optionally verifies the key holds the requested scope. Uses a
+ * Performs a database lookup by hash (joining `users` to verify user-owned
+ * keys do not belong to banned or deleted accounts), checks expiry and active
+ * status, and optionally verifies the key holds the requested scope. Uses a
  * dynamic import so the module can load even when DATABASE_URL is absent
  * (e.g., static builds or dev without a DB).
  *
@@ -126,13 +148,24 @@ export async function validateApiKey(authHeader: string | null, resource: string
     return { valid: false, error: "Database not configured" };
   }
 
-  const { apiKeys } = await import("@/lib/db/schema");
+  const { apiKeys, users } = await import("@/lib/db/schema");
 
   const keyHash = hashApiKey(key);
 
-  const rows = await db.select().from(apiKeys).where(eq(apiKeys.keyHash, keyHash)).limit(1);
+  const rows = await db
+    .select({
+      apiKey: apiKeys,
+      ownerId: users.id,
+      ownerBannedAt: users.bannedAt,
+      ownerBannedUntil: users.bannedUntil,
+    })
+    .from(apiKeys)
+    .leftJoin(users, eq(apiKeys.userId, users.id))
+    .where(eq(apiKeys.keyHash, keyHash))
+    .limit(1);
 
-  const apiKey = rows[0];
+  const row = rows[0];
+  const apiKey = row?.apiKey;
 
   if (!apiKey) {
     return { valid: false, error: "Invalid API key" };
@@ -144,6 +177,15 @@ export async function validateApiKey(authHeader: string | null, resource: string
 
   if (apiKey.expiresAt && apiKey.expiresAt < new Date()) {
     return { valid: false, error: "API key has expired" };
+  }
+
+  if (apiKey.userId) {
+    if (!row.ownerId) {
+      return { valid: false, error: "API key owner account not found" };
+    }
+    if (isUserBanned({ bannedAt: row.ownerBannedAt, bannedUntil: row.ownerBannedUntil })) {
+      return { valid: false, error: "API key owner account is suspended" };
+    }
   }
 
   // Scope is only enforced when the caller asks for a specific resource/action
@@ -163,6 +205,7 @@ export async function validateApiKey(authHeader: string | null, resource: string
     valid: true,
     identity: apiKey.name,
     apiKeyId: apiKey.id,
+    userId: apiKey.userId ?? null,
     tier: normalizeTier(apiKey.tier),
     scopes: apiKey.scopes,
   };

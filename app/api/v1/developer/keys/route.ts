@@ -8,9 +8,9 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
-import { hashApiKey } from "@/lib/api/auth";
+import { hashApiKey, isUserBanned } from "@/lib/api/auth";
 import { corsHeaders } from "@/lib/api/cors";
 import { validateDeveloperScopes } from "@/lib/api/developer-scopes";
 import { ApiError } from "@/lib/api/errors";
@@ -19,6 +19,7 @@ import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
 import { requireCurrentUser } from "@/lib/auth";
 import { getDb } from "@/lib/db/client";
+import { getPooledDb } from "@/lib/db/client-pooled";
 import { type ApiKeySelect, apiKeys } from "@/lib/db/schema/api-keys";
 
 // ---------------------------------------------------------------------------
@@ -62,6 +63,10 @@ function toPublicApiKey(row: ApiKeySelect) {
 
 async function handleGet(_req: Request, ctx: RouteContext) {
   const user = await requireCurrentUser();
+  if (isUserBanned(user)) {
+    throw new ApiError("FORBIDDEN", "Your account is currently suspended and cannot manage API keys.");
+  }
+
   const db = getDb();
 
   const keys = await db
@@ -94,7 +99,9 @@ async function handleGet(_req: Request, ctx: RouteContext) {
 
 async function handlePost(req: Request, ctx: RouteContext) {
   const user = await requireCurrentUser();
-  const db = getDb();
+  if (isUserBanned(user)) {
+    throw new ApiError("FORBIDDEN", "Your account is currently suspended and cannot manage API keys.");
+  }
 
   let body: Record<string, unknown>;
   try {
@@ -131,19 +138,6 @@ async function handlePost(req: Request, ctx: RouteContext) {
   // Validate scopes against the read-only self-service allowlist
   const scopes = validateDeveloperScopes(requestedScopes ?? ["*:read"]);
 
-  // Check active key count limit
-  const activeKeys = await db
-    .select({ id: apiKeys.id })
-    .from(apiKeys)
-    .where(and(eq(apiKeys.userId, user.id), eq(apiKeys.isActive, true)));
-
-  if (activeKeys.length >= MAX_ACTIVE_KEYS_PER_USER) {
-    throw new ApiError(
-      "FORBIDDEN",
-      `Maximum of ${MAX_ACTIVE_KEYS_PER_USER} active API keys per user. Revoke an existing key first.`
-    );
-  }
-
   // --- Generate key ---
 
   const rawKey = `cg_${randomUUID()}`;
@@ -157,23 +151,45 @@ async function handlePost(req: Request, ctx: RouteContext) {
     expiresAt = new Date(Date.now() + expires_in_days * 24 * 60 * 60 * 1000);
   }
 
-  const [created] = await db
-    .insert(apiKeys)
-    .values({
-      name: keyName,
-      keyHash,
-      keyPrefix,
-      scopes,
-      createdBy: user.id,
-      userId: user.id,
-      tier: "registered",
-      appName: app_name.trim(),
-      appUrl: typeof app_url === "string" ? app_url.trim() || null : null,
-      useCase: use_case,
-      description: description.trim(),
-      expiresAt,
-    })
-    .returning();
+  // Enforce the per-user active key cap atomically inside a pooled transaction
+  // serialized by a per-user advisory lock so concurrent POSTs cannot race
+  // past MAX_ACTIVE_KEYS_PER_USER.
+  const pooledDb = getPooledDb();
+  const created = await pooledDb.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext('developer-keys'), hashtext(${user.id}))`);
+
+    const activeKeys = await tx
+      .select({ id: apiKeys.id })
+      .from(apiKeys)
+      .where(and(eq(apiKeys.userId, user.id), eq(apiKeys.isActive, true)));
+
+    if (activeKeys.length >= MAX_ACTIVE_KEYS_PER_USER) {
+      throw new ApiError(
+        "FORBIDDEN",
+        `Maximum of ${MAX_ACTIVE_KEYS_PER_USER} active API keys per user. Revoke an existing key first.`
+      );
+    }
+
+    const [row] = await tx
+      .insert(apiKeys)
+      .values({
+        name: keyName,
+        keyHash,
+        keyPrefix,
+        scopes,
+        createdBy: user.id,
+        userId: user.id,
+        tier: "registered",
+        appName: app_name.trim(),
+        appUrl: typeof app_url === "string" ? app_url.trim() || null : null,
+        useCase: use_case,
+        description: description.trim(),
+        expiresAt,
+      })
+      .returning();
+
+    return row;
+  });
 
   return jsonResponse(
     {

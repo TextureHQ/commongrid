@@ -175,6 +175,7 @@ export interface ApiKeyAuthOptions {
 export type ApiKeyAuthContext = {
   isAuthenticated: boolean;
   apiKeyId: string | null;
+  userId: string | null;
   keyTier: string | undefined;
 };
 
@@ -203,6 +204,7 @@ export function withApiKeyAuth(
     const authHeader = req.headers.get("Authorization");
     let isAuthenticated = false;
     let apiKeyId: string | null = null;
+    let userId: string | null = null;
     let keyTier: string | undefined;
 
     if (authHeader || requireAuth) {
@@ -212,10 +214,11 @@ export function withApiKeyAuth(
       }
       isAuthenticated = true;
       apiKeyId = authResult.apiKeyId ?? null;
+      userId = authResult.userId ?? null;
       keyTier = authResult.tier;
     }
 
-    return handler(req, ctx, { isAuthenticated, apiKeyId, keyTier });
+    return handler(req, ctx, { isAuthenticated, apiKeyId, userId, keyTier });
   };
 }
 
@@ -265,15 +268,16 @@ export function withApiMiddleware(handler: RouteHandler, options: ApiMiddlewareO
       const method = req.method;
       const isWrite = method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
       const isBulk = new URL(req.url).pathname.includes("/bulk");
-      const { isAuthenticated, apiKeyId, keyTier } = auth;
+      const { isAuthenticated, apiKeyId, userId, keyTier } = auth;
 
       let rlResult: Awaited<ReturnType<typeof checkRateLimit>> | null = null;
 
       if (enableRateLimit) {
         const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
-        // Validated key id → registered/bulk bucket; otherwise IP → anonymous.
+        // User-owned keys bucket per userId (`auth:user:<userId>`); server keys
+        // bucket per keyId (`auth:key:<apiKeyId>`); anonymous callers bucket by IP.
         // Fabricated keys never land here (401 from withApiKeyAuth).
-        const identifier = rateLimitIdentifier({ isAuthenticated, apiKeyId, ip });
+        const identifier = rateLimitIdentifier({ isAuthenticated, apiKeyId, userId, ip });
 
         // Browser hints grant no privileges: even spoofed hints receive a bounded
         // per-IP hourly + burst budget. Keys, writes and bulk keep their tiers.

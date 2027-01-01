@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { apiKeys } from "@/lib/db/schema/api-keys";
 import { userNotificationPrefs } from "@/lib/db/schema/user-notification-prefs";
 import { users } from "@/lib/db/schema/users";
 
@@ -6,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   db: {
     insert: vi.fn(),
     select: vi.fn(),
+    update: vi.fn(),
   },
   deleteKnockUser: vi.fn(),
   flushTelemetry: vi.fn(),
@@ -114,6 +116,7 @@ describe("Clerk webhook user.created provisioning", () => {
     vi.clearAllMocks();
     mocks.db.insert.mockReset();
     mocks.db.select.mockReset();
+    mocks.db.update.mockReset();
     mocks.flushTelemetry.mockResolvedValue(undefined);
     mocks.getDb.mockReturnValue(mocks.db);
     mocks.headers.mockResolvedValue(
@@ -163,5 +166,92 @@ describe("Clerk webhook user.created provisioning", () => {
       scope: "webhook.clerk",
     });
     expect(mocks.flushTelemetry).toHaveBeenCalled();
+  });
+});
+
+describe("Clerk webhook user.deleted API key deactivation", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.db.insert.mockReset();
+    mocks.db.select.mockReset();
+    mocks.db.update.mockReset();
+    mocks.flushTelemetry.mockResolvedValue(undefined);
+    mocks.getDb.mockReturnValue(mocks.db);
+    mocks.headers.mockResolvedValue(
+      new Headers({
+        "svix-id": "msg_del_1",
+        "svix-signature": "sig_1",
+        "svix-timestamp": "1700000000",
+      })
+    );
+    process.env.CLERK_WEBHOOK_SECRET = "test_secret";
+  });
+
+  it("soft-deletes the user and deactivates all active API keys owned by them", async () => {
+    mocks.verify.mockReturnValue({
+      type: "user.deleted",
+      data: {
+        id: "clerk_user_del",
+        first_name: null,
+        last_name: null,
+        email_addresses: [],
+        primary_email_address_id: null,
+        image_url: null,
+        username: null,
+      },
+    });
+
+    selectUsers([{ id: "user_db_del" }]);
+
+    const userUpdateWhere = vi.fn().mockResolvedValue(undefined);
+    const userUpdateSet = vi.fn(() => ({ where: userUpdateWhere }));
+    const keysUpdateWhere = vi.fn().mockResolvedValue(undefined);
+    const keysUpdateSet = vi.fn(() => ({ where: keysUpdateWhere }));
+
+    mocks.db.update.mockReturnValueOnce({ set: userUpdateSet }).mockReturnValueOnce({ set: keysUpdateSet });
+
+    const response = await POST(signedRequest());
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ received: true });
+    expect(mocks.db.update).toHaveBeenNthCalledWith(1, users);
+    expect(userUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banReason: "account_deleted",
+        bannedAt: expect.any(Date),
+      })
+    );
+    expect(mocks.db.update).toHaveBeenNthCalledWith(2, apiKeys);
+    expect(keysUpdateSet).toHaveBeenCalledWith({ isActive: false });
+    expect(keysUpdateWhere).toHaveBeenCalledTimes(1);
+    expect(mocks.deleteKnockUser).toHaveBeenCalledWith("user_db_del");
+  });
+
+  it("skips API key deactivation when no matching local user exists", async () => {
+    mocks.verify.mockReturnValue({
+      type: "user.deleted",
+      data: {
+        id: "clerk_user_missing",
+        first_name: null,
+        last_name: null,
+        email_addresses: [],
+        primary_email_address_id: null,
+        image_url: null,
+        username: null,
+      },
+    });
+
+    selectUsers([]);
+
+    const userUpdateWhere = vi.fn().mockResolvedValue(undefined);
+    const userUpdateSet = vi.fn(() => ({ where: userUpdateWhere }));
+    mocks.db.update.mockReturnValueOnce({ set: userUpdateSet });
+
+    const response = await POST(signedRequest());
+
+    expect(response.status).toBe(200);
+    expect(mocks.db.update).toHaveBeenCalledTimes(1);
+    expect(mocks.db.update).toHaveBeenCalledWith(users);
+    expect(mocks.deleteKnockUser).not.toHaveBeenCalled();
   });
 });

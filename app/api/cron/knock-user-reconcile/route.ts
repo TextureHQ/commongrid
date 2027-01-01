@@ -7,6 +7,7 @@
  */
 
 import { asc } from "drizzle-orm";
+import { verifyCronAuth } from "@/lib/api/cron-auth";
 import { getDb } from "@/lib/db/client";
 import { users } from "@/lib/db/schema";
 import { getKnockClient, isKnockConfigured } from "@/lib/knock/client";
@@ -42,7 +43,10 @@ function userDrifted(dbUser: typeof users.$inferSelect, knockUser: KnockUserEntr
   return false;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
+  const unauthorized = verifyCronAuth(request);
+  if (unauthorized) return unauthorized;
+
   return withCronMonitor(
     { slug: "cron-knock-user-reconcile", schedule: SCHEDULE, checkinMarginMinutes: 15, maxRuntimeMinutes: 15 },
     runReconcile

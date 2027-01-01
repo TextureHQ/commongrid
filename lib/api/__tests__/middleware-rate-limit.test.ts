@@ -1,7 +1,7 @@
 /**
  * Rate-limit wiring inside withApiMiddleware.
  *
- * Covers 429 + Retry-After, correct auth:/ip: counter keying, real
+ * Covers 429 + Retry-After, correct auth:user:/auth:key:/ip: counter keying, real
  * X-RateLimit-* budgets on success and 429 (no placeholder 999), and that
  * fabricated keys never reach the limiter (401 from auth — Epic 2).
  */
@@ -35,8 +35,12 @@ const rateLimitResponse = vi.fn(
     );
   }
 );
-const rateLimitIdentifier = vi.fn((opts: { isAuthenticated: boolean; apiKeyId: string | null; ip: string }) =>
-  opts.isAuthenticated && opts.apiKeyId ? `auth:${opts.apiKeyId}` : `ip:${opts.ip || "unknown"}`
+const rateLimitIdentifier = vi.fn(
+  (opts: { isAuthenticated: boolean; apiKeyId: string | null; userId?: string | null; ip: string }) => {
+    if (opts.isAuthenticated && opts.userId) return `auth:user:${opts.userId}`;
+    if (opts.isAuthenticated && opts.apiKeyId) return `auth:key:${opts.apiKeyId}`;
+    return `ip:${opts.ip || "unknown"}`;
+  }
 );
 const trackUsage = vi.fn();
 
@@ -120,6 +124,7 @@ describe("withApiMiddleware rate limiting", () => {
     expect(rateLimitIdentifier).toHaveBeenCalledWith({
       isAuthenticated: false,
       apiKeyId: null,
+      userId: null,
       ip: "203.0.113.10",
     });
     expect(checkRateLimit).toHaveBeenCalledWith("ip:203.0.113.10", false, false, false, undefined);
@@ -129,11 +134,12 @@ describe("withApiMiddleware rate limiting", () => {
     expectRateLimitHeaders(response, { limit: "60", remaining: "59", tier: "anonymous" });
   });
 
-  it("valid key success → registered budget headers (not 999)", async () => {
+  it("valid user-owned key success → auth:user:<userId> identifier and registered budget headers", async () => {
     validateApiKey.mockResolvedValue({
       valid: true,
       identity: "My App key",
       apiKeyId: "key_123",
+      userId: "user_42",
       tier: "registered",
       scopes: ["*:read"],
     });
@@ -157,17 +163,19 @@ describe("withApiMiddleware rate limiting", () => {
     expect(rateLimitIdentifier).toHaveBeenCalledWith({
       isAuthenticated: true,
       apiKeyId: "key_123",
+      userId: "user_42",
       ip: "unknown",
     });
-    expect(checkRateLimit).toHaveBeenCalledWith("auth:key_123", true, false, false, "registered");
+    expect(checkRateLimit).toHaveBeenCalledWith("auth:user:user_42", true, false, false, "registered");
     expectRateLimitHeaders(response, { limit: "5000", remaining: "4999", tier: "registered" });
   });
 
-  it("valid bulk key → auth:<keyId> identifier, bulk tier headers", async () => {
+  it("valid server-provisioned bulk key (no userId) → auth:key:<keyId> identifier, bulk tier headers", async () => {
     validateApiKey.mockResolvedValue({
       valid: true,
       identity: "Bulk key",
       apiKeyId: "key_bulk",
+      userId: null,
       tier: "bulk",
       scopes: ["*:read"],
     });
@@ -191,9 +199,10 @@ describe("withApiMiddleware rate limiting", () => {
     expect(rateLimitIdentifier).toHaveBeenCalledWith({
       isAuthenticated: true,
       apiKeyId: "key_bulk",
+      userId: null,
       ip: "unknown",
     });
-    expect(checkRateLimit).toHaveBeenCalledWith("auth:key_bulk", true, false, false, "bulk");
+    expect(checkRateLimit).toHaveBeenCalledWith("auth:key:key_bulk", true, false, false, "bulk");
     expectRateLimitHeaders(response, { limit: "50000", remaining: "49999", tier: "bulk" });
   });
 
@@ -202,6 +211,7 @@ describe("withApiMiddleware rate limiting", () => {
       valid: true,
       identity: "Bulk key",
       apiKeyId: "key_bulk",
+      userId: null,
       tier: "bulk",
       scopes: ["*:read"],
     });
@@ -224,7 +234,7 @@ describe("withApiMiddleware rate limiting", () => {
     expect(response.status).toBe(429);
     expect(response.headers.get("Retry-After")).toBeTruthy();
     expect(inner).not.toHaveBeenCalled();
-    expect(checkRateLimit).toHaveBeenCalledWith("auth:key_bulk", true, false, false, "bulk");
+    expect(checkRateLimit).toHaveBeenCalledWith("auth:key:key_bulk", true, false, false, "bulk");
     expectRateLimitHeaders(response, { limit: "50000", remaining: "0", tier: "bulk" });
   });
 
@@ -305,12 +315,17 @@ describe("withApiMiddleware rate limiting", () => {
   });
 
   it("keeps validated browser API keys on their existing tier", async () => {
-    validateApiKey.mockResolvedValue({ valid: true, apiKeyId: "key_browser", tier: "registered" });
+    validateApiKey.mockResolvedValue({
+      valid: true,
+      apiKeyId: "key_browser",
+      userId: "user_browser",
+      tier: "registered",
+    });
     await withApiMiddleware(async () => Response.json({ ok: true }), { trackUsage: false })(
       browserRequest("Bearer cg_valid"),
       { requestId: "key" }
     );
-    expect(checkRateLimit).toHaveBeenCalledWith("auth:key_browser", true, false, false, "registered");
+    expect(checkRateLimit).toHaveBeenCalledWith("auth:user:user_browser", true, false, false, "registered");
   });
 
   it("rejects fabricated credentials before considering browser hints", async () => {

@@ -24,8 +24,16 @@ vi.mock("../rate-limit", () => ({
   checkRateLimit: (...args: unknown[]) => checkRateLimit(...args),
   rateLimitHeaders: (result?: unknown) => rateLimitHeaders(result),
   rateLimitResponse: vi.fn(),
-  rateLimitIdentifier: (opts: { isAuthenticated: boolean; apiKeyId: string | null; ip: string }) =>
-    opts.isAuthenticated && opts.apiKeyId ? `auth:${opts.apiKeyId}` : `ip:${opts.ip || "unknown"}`,
+  rateLimitIdentifier: (opts: {
+    isAuthenticated: boolean;
+    apiKeyId: string | null;
+    userId?: string | null;
+    ip: string;
+  }) => {
+    if (opts.isAuthenticated && opts.userId) return `auth:user:${opts.userId}`;
+    if (opts.isAuthenticated && opts.apiKeyId) return `auth:key:${opts.apiKeyId}`;
+    return `ip:${opts.ip || "unknown"}`;
+  },
 }));
 
 vi.mock("../usage-tracker", () => ({
@@ -78,11 +86,12 @@ describe("withApiMiddleware Bearer validation", () => {
     expect(checkRateLimit).toHaveBeenCalledWith(expect.stringMatching(/^ip:/), false, false, false, undefined);
   });
 
-  it("valid Bearer key → registered tier with key id identity", async () => {
+  it("valid user-owned Bearer key → registered tier with per-user identity", async () => {
     validateApiKey.mockResolvedValue({
       valid: true,
       identity: "My App key",
       apiKeyId: "key_123",
+      userId: "user_42",
       tier: "registered",
       scopes: ["*:read"],
     });
@@ -104,14 +113,15 @@ describe("withApiMiddleware Bearer validation", () => {
 
     expect(response.status).toBe(200);
     expect(validateApiKey).toHaveBeenCalledWith("Bearer cg_valid-key", "", "");
-    expect(checkRateLimit).toHaveBeenCalledWith("auth:key_123", true, false, false, "registered");
+    expect(checkRateLimit).toHaveBeenCalledWith("auth:user:user_42", true, false, false, "registered");
   });
 
-  it("valid bulk key → bulk tier", async () => {
+  it("valid server-provisioned bulk key (no userId) → bulk tier with per-key identity", async () => {
     validateApiKey.mockResolvedValue({
       valid: true,
       identity: "Bulk key",
       apiKeyId: "key_bulk",
+      userId: null,
       tier: "bulk",
       scopes: ["*:read"],
     });
@@ -132,7 +142,7 @@ describe("withApiMiddleware Bearer validation", () => {
     });
 
     expect(response.status).toBe(200);
-    expect(checkRateLimit).toHaveBeenCalledWith("auth:key_bulk", true, false, false, "bulk");
+    expect(checkRateLimit).toHaveBeenCalledWith("auth:key:key_bulk", true, false, false, "bulk");
   });
 
   it("fabricated / unknown Bearer → 401 (does not elevate, does not fall back to anonymous)", async () => {

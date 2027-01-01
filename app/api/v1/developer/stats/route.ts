@@ -15,7 +15,9 @@
 
 import { and, avg, count, eq, gte, inArray, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
+import { isUserBanned } from "@/lib/api/auth";
 import { corsHeaders } from "@/lib/api/cors";
+import { ApiError } from "@/lib/api/errors";
 import { generateRequestId, withErrorHandling, withRequestId, withTiming } from "@/lib/api/middleware";
 import { jsonResponse } from "@/lib/api/response";
 import type { RouteContext } from "@/lib/api/types";
@@ -29,6 +31,10 @@ import { apiKeys, apiUsageEvents } from "@/lib/db/schema";
 
 async function handleGet(_req: Request, ctx: RouteContext) {
   const user = await requireCurrentUser();
+  if (isUserBanned(user)) {
+    throw new ApiError("FORBIDDEN", "Your account is currently suspended and cannot access developer stats.");
+  }
+
   const db = getDb();
 
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);

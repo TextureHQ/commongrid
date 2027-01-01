@@ -14,10 +14,13 @@
 
 import { auth, currentUser } from "@clerk/nextjs/server";
 import { eq } from "drizzle-orm";
+import { isUserBanned } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
 import { getDb } from "@/lib/db/client";
 import type { UserSelect } from "@/lib/db/schema/users";
 import { users } from "@/lib/db/schema/users";
+
+export { isUserBanned };
 
 /**
  * Dev-mode auth bypass: when DEV_AUTH_BYPASS is set to a Clerk user ID,

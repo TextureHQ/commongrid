@@ -16,7 +16,10 @@
  *   write        100 req/min  — any mutating request
  *
  * Counter identity (set by middleware after auth):
- *   - Valid API key → `auth:<apiKeyId>` on the key's tier (registered/bulk)
+ *   - User-owned API key → `auth:user:<userId>` on the key's tier (registered/bulk)
+ *     so rotating across multiple keys or revoking/minting keys cannot multiply
+ *     or reset the user's tier budget.
+ *   - Server-provisioned API key (`userId` null) → `auth:key:<apiKeyId>`
  *   - No key → `ip:<clientIp>` on anonymous
  * Fabricated / invalid keys never reach this layer (401 from auth).
  *
@@ -258,13 +261,24 @@ export function resolveTier(ctx: RateLimitContext): RateLimitTier {
 /**
  * Build the rate-limit counter identity.
  *
- * Authenticated callers bucket by API key id (never by the raw secret).
- * Anonymous callers bucket by client IP. Present-but-invalid credentials
- * must not reach this helper — they 401 in auth middleware.
+ * User-owned API keys bucket by owning `userId` (`auth:user:<userId>`) so all
+ * keys belonging to a user share one tier budget and revoking/re-creating keys
+ * cannot reset the window. Server-provisioned keys without a `userId` bucket
+ * by API key id (`auth:key:<apiKeyId>`). Anonymous callers bucket by client IP.
+ * Present-but-invalid credentials must not reach this helper — they 401 in auth
+ * middleware.
  */
-export function rateLimitIdentifier(opts: { isAuthenticated: boolean; apiKeyId: string | null; ip: string }): string {
+export function rateLimitIdentifier(opts: {
+  isAuthenticated: boolean;
+  apiKeyId: string | null;
+  userId?: string | null;
+  ip: string;
+}): string {
+  if (opts.isAuthenticated && opts.userId) {
+    return `auth:user:${opts.userId}`;
+  }
   if (opts.isAuthenticated && opts.apiKeyId) {
-    return `auth:${opts.apiKeyId}`;
+    return `auth:key:${opts.apiKeyId}`;
   }
   return `ip:${opts.ip || "unknown"}`;
 }
@@ -342,8 +356,9 @@ function checkWithMemory(limiters: MemoryLimiters, identifier: string, tier: Rat
  * Apply the appropriate rate-limit tier for a request.
  *
  * `identifier` should be produced by {@link rateLimitIdentifier}
- * (`auth:<keyId>` or `ip:<ip>`). Always enforces documented budgets —
- * Upstash when configured, otherwise in-process sliding windows.
+ * (`auth:user:<userId>`, `auth:key:<keyId>`, or `ip:<ip>`). Always enforces
+ * documented budgets — Upstash when configured, otherwise in-process sliding
+ * windows.
  */
 export async function checkRateLimit(
   identifier: string,

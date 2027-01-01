@@ -9,6 +9,7 @@
 
 import { and, eq } from "drizzle-orm";
 import type { NextRequest } from "next/server";
+import { isUserBanned } from "@/lib/api/auth";
 import { corsHeaders } from "@/lib/api/cors";
 import { validateDeveloperScopes } from "@/lib/api/developer-scopes";
 import { ApiError } from "@/lib/api/errors";
@@ -68,6 +69,10 @@ async function handlePatch(req: Request, ctx: RouteContext) {
   }
 
   const user = await requireCurrentUser();
+  if (isUserBanned(user)) {
+    throw new ApiError("FORBIDDEN", "Your account is currently suspended and cannot manage API keys.");
+  }
+
   const key = await getOwnedKey(keyId, user.id);
 
   if (!key.isActive) {
@@ -137,6 +142,10 @@ async function handleDelete(_req: Request, ctx: RouteContext) {
   }
 
   const user = await requireCurrentUser();
+  if (isUserBanned(user)) {
+    throw new ApiError("FORBIDDEN", "Your account is currently suspended and cannot manage API keys.");
+  }
+
   const key = await getOwnedKey(keyId, user.id);
 
   if (!key.isActive) {
