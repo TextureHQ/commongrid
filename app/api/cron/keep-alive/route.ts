@@ -1,9 +1,13 @@
+import { verifyCronAuth } from "@/lib/api/cron-auth";
 import { flushTelemetry, reportError, withCronMonitor } from "@/lib/observability";
 
 // Keep in sync with the `crons` entry in vercel.json.
 const SCHEDULE = "*/4 7-19 * * 1-5";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const unauthorized = verifyCronAuth(request);
+  if (unauthorized) return unauthorized;
+
   return withCronMonitor(
     { slug: "cron-keep-alive", schedule: SCHEDULE, checkinMarginMinutes: 10, maxRuntimeMinutes: 5 },
     runKeepAlive

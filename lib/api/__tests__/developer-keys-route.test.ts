@@ -8,6 +8,30 @@ const updateReturning = vi.fn();
 const updateSet = vi.fn();
 const insertReturning = vi.fn();
 const insertValues = vi.fn();
+const txExecute = vi.fn();
+const txSelectWhere = vi.fn();
+
+const mockTx = {
+  execute: (...args: unknown[]) => txExecute(...args),
+  select: () => ({
+    from: () => ({
+      where: (...args: unknown[]) => {
+        txSelectWhere(...args);
+        return Promise.resolve(txSelectWhere.mock.results.at(-1)?.value ?? []);
+      },
+    }),
+  }),
+  insert: () => ({
+    values: (values: unknown) => {
+      insertValues(values);
+      return {
+        returning: (...args: unknown[]) => insertReturning(...args),
+      };
+    },
+  }),
+};
+
+const pooledTransaction = vi.fn(async (callback: (tx: typeof mockTx) => Promise<unknown>) => callback(mockTx));
 
 vi.mock("@/lib/auth", () => ({
   requireCurrentUser: (...args: unknown[]) => requireCurrentUser(...args),
@@ -37,27 +61,40 @@ vi.mock("@/lib/db/client", () => ({
         };
       },
     }),
-    insert: () => ({
-      values: (values: unknown) => {
-        insertValues(values);
-        return {
-          returning: (...args: unknown[]) => insertReturning(...args),
-        };
-      },
-    }),
   }),
 }));
 
-import { PATCH } from "@/app/api/v1/developer/keys/[id]/route";
-import { POST } from "@/app/api/v1/developer/keys/route";
+vi.mock("@/lib/db/client-pooled", () => ({
+  getPooledDb: () => ({
+    transaction: pooledTransaction,
+  }),
+}));
 
-const OWNER = { id: "user_owner", clerkUserId: "clerk_owner", role: "contributor" };
+import { DELETE, PATCH } from "@/app/api/v1/developer/keys/[id]/route";
+import { GET as GET_KEYS, POST } from "@/app/api/v1/developer/keys/route";
+import { GET as GET_STATS } from "@/app/api/v1/developer/stats/route";
+import { GET as GET_USAGE } from "@/app/api/v1/developer/usage/route";
 
-function makeJsonRequest(method: string, url: string, body: unknown): NextRequest {
+const OWNER = {
+  id: "user_owner",
+  clerkUserId: "clerk_owner",
+  role: "contributor",
+  bannedAt: null,
+  bannedUntil: null,
+};
+
+const BANNED_OWNER = {
+  ...OWNER,
+  bannedAt: new Date("2027-01-01T00:00:00Z"),
+  bannedUntil: null,
+  banReason: "account_deleted",
+};
+
+function makeJsonRequest(method: string, url: string, body?: unknown): NextRequest {
   return new Request(url, {
     method,
-    headers: { "Content-Type": "application/json" },
-    body: typeof body === "string" ? body : JSON.stringify(body),
+    headers: body !== undefined ? { "Content-Type": "application/json" } : undefined,
+    body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
   }) as unknown as NextRequest;
 }
 
@@ -230,7 +267,8 @@ describe("POST /api/v1/developer/keys", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     requireCurrentUser.mockResolvedValue(OWNER);
-    selectWhere.mockReturnValue([]);
+    txExecute.mockResolvedValue(undefined);
+    txSelectWhere.mockReturnValue([]);
   });
 
   it("rejects privileged scopes like *:* and cache:revalidate with 400", async () => {
@@ -248,10 +286,11 @@ describe("POST /api/v1/developer/keys", () => {
       expect(res.status).toBe(400);
       expect(json.error.code).toBe("VALIDATION_ERROR");
       expect(insertValues).not.toHaveBeenCalled();
+      expect(pooledTransaction).not.toHaveBeenCalled();
     }
   });
 
-  it("defaults to ['*:read'] when scopes is omitted and omits keyHash", async () => {
+  it("acquires a per-user advisory lock inside a pooled transaction and creates the key", async () => {
     insertReturning.mockResolvedValue([
       {
         id: "key_new",
@@ -282,8 +321,80 @@ describe("POST /api/v1/developer/keys", () => {
     const json = await res.json();
 
     expect(res.status).toBe(201);
+    expect(pooledTransaction).toHaveBeenCalledTimes(1);
+    expect(txExecute).toHaveBeenCalledTimes(1);
     expect(insertValues).toHaveBeenCalledWith(expect.objectContaining({ scopes: ["*:read"] }));
     expect(json.data.key).toMatch(/^cg_/);
     expect(json.data.keyHash).toBeUndefined();
+  });
+
+  it("rejects key creation with 403 inside the transaction when 10 active keys already exist", async () => {
+    txSelectWhere.mockReturnValue(Array.from({ length: 10 }, (_, i) => ({ id: `k_${i}` })));
+
+    const req = makeJsonRequest("POST", "https://commongrid.info/api/v1/developer/keys", {
+      app_name: "Eleventh App",
+      use_case: "research",
+      description: "Attempting to exceed the active key limit.",
+    });
+
+    const res = await POST(req);
+    const json = await res.json();
+
+    expect(res.status).toBe(403);
+    expect(json.error.code).toBe("FORBIDDEN");
+    expect(txExecute).toHaveBeenCalledTimes(1);
+    expect(insertValues).not.toHaveBeenCalled();
+  });
+});
+
+describe("Banned / soft-deleted users blocked on /api/v1/developer/*", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    requireCurrentUser.mockResolvedValue(BANNED_OWNER);
+  });
+
+  it("blocks GET /api/v1/developer/keys with 403", async () => {
+    const res = await GET_KEYS(makeJsonRequest("GET", "https://commongrid.info/api/v1/developer/keys"));
+    expect(res.status).toBe(403);
+    expect(selectWhere).not.toHaveBeenCalled();
+  });
+
+  it("blocks POST /api/v1/developer/keys with 403", async () => {
+    const req = makeJsonRequest("POST", "https://commongrid.info/api/v1/developer/keys", {
+      app_name: "Blocked App",
+      use_case: "research",
+      description: "Should never succeed for a banned account.",
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(403);
+    expect(pooledTransaction).not.toHaveBeenCalled();
+  });
+
+  it("blocks PATCH /api/v1/developer/keys/[id] with 403", async () => {
+    const req = makeJsonRequest("PATCH", "https://commongrid.info/api/v1/developer/keys/key_1", {
+      name: "Should Fail",
+    });
+    const res = await PATCH(req, { params: Promise.resolve({ id: "key_1" }) });
+    expect(res.status).toBe(403);
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+
+  it("blocks DELETE /api/v1/developer/keys/[id] with 403", async () => {
+    const req = makeJsonRequest("DELETE", "https://commongrid.info/api/v1/developer/keys/key_1");
+    const res = await DELETE(req, { params: Promise.resolve({ id: "key_1" }) });
+    expect(res.status).toBe(403);
+    expect(updateSet).not.toHaveBeenCalled();
+  });
+
+  it("blocks GET /api/v1/developer/stats with 403", async () => {
+    const res = await GET_STATS(makeJsonRequest("GET", "https://commongrid.info/api/v1/developer/stats"));
+    expect(res.status).toBe(403);
+    expect(selectWhere).not.toHaveBeenCalled();
+  });
+
+  it("blocks GET /api/v1/developer/usage with 403", async () => {
+    const res = await GET_USAGE(makeJsonRequest("GET", "https://commongrid.info/api/v1/developer/usage"));
+    expect(res.status).toBe(403);
+    expect(selectWhere).not.toHaveBeenCalled();
   });
 });

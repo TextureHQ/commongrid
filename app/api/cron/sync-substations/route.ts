@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { Pool } from "@neondatabase/serverless";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/neon-serverless";
+import { verifyCronAuth } from "@/lib/api/cron-auth";
 import { flushTelemetry, reportError, withCronMonitor } from "@/lib/observability";
 
 interface SyncResult {
@@ -40,28 +41,22 @@ export const maxDuration = 800; // 13m20s — Vercel Pro ceiling
 const SCHEDULE = "0 0 * * 1";
 
 export async function GET(request: Request): Promise<Response> {
+  const unauthorized = verifyCronAuth(request);
+  if (unauthorized) return unauthorized;
+
   return withCronMonitor(
     { slug: "cron-sync-substations", schedule: SCHEDULE, checkinMarginMinutes: 60, maxRuntimeMinutes: 20 },
-    () => runSyncSubstations(request)
+    runSyncSubstations
   );
 }
 
-async function runSyncSubstations(request: Request): Promise<Response> {
+async function runSyncSubstations(): Promise<Response> {
   const timestamp = new Date().toISOString();
   const result: SyncResult = { status: "ok", timestamp };
 
   console.log(`[${timestamp}] Substations sync cron triggered`);
 
   try {
-    // Basic auth check: require CRON_SECRET header
-    const authHeader = request.headers.get("authorization");
-    const cronSecret = process.env.CRON_SECRET;
-
-    if (!cronSecret || !authHeader?.startsWith(`Bearer ${cronSecret}`)) {
-      console.warn(`[${timestamp}] Unauthorized cron attempt`);
-      return Response.json({ status: "error", error: "Unauthorized" }, { status: 401 });
-    }
-
     if (!process.env.DATABASE_URL) {
       throw new Error("DATABASE_URL is not configured");
     }

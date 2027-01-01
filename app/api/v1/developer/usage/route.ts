@@ -13,6 +13,7 @@
 
 import { and, avg, count, eq, gte, inArray, sql } from "drizzle-orm";
 import type { NextRequest } from "next/server";
+import { isUserBanned } from "@/lib/api/auth";
 import { corsHeaders } from "@/lib/api/cors";
 import { ApiError } from "@/lib/api/errors";
 import { generateRequestId, withErrorHandling, withRequestId, withTiming } from "@/lib/api/middleware";
@@ -46,6 +47,10 @@ function periodToDays(period: Period): number {
 
 async function handleGet(req: Request, ctx: RouteContext) {
   const user = await requireCurrentUser();
+  if (isUserBanned(user)) {
+    throw new ApiError("FORBIDDEN", "Your account is currently suspended and cannot access developer usage.");
+  }
+
   const db = getDb();
   const url = new URL(req.url);
 

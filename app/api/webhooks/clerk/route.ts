@@ -6,18 +6,19 @@
  * Events handled:
  *   - user.created  → Insert users row + user_notification_prefs with defaults
  *   - user.updated  → Update display_name, email, avatar_url
- *   - user.deleted  → Soft-delete: set banned_at, preserve history
+ *   - user.deleted  → Soft-delete: set banned_at, deactivate API keys, preserve history
  *
  * Webhook signature verification via Svix (Clerk's webhook delivery service).
  *
  * ERD Reference: §9 Clerk Integration
  */
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { headers } from "next/headers";
 import { NextResponse } from "next/server";
 import { Webhook } from "svix";
 import { getDb } from "@/lib/db/client";
+import { apiKeys } from "@/lib/db/schema/api-keys";
 import { userNotificationPrefs } from "@/lib/db/schema/user-notification-prefs";
 import type { UserSelect } from "@/lib/db/schema/users";
 import { users } from "@/lib/db/schema/users";
@@ -198,8 +199,16 @@ export async function POST(req: Request) {
           })
           .where(eq(users.clerkUserId, data.id));
 
-        // Remove user from Knock (fire-and-forget)
         if (user) {
+          // Revoke all active API keys belonging to the deleted account so
+          // soft-deletion (which preserves the users row and does not fire
+          // ON DELETE CASCADE) cannot leave usable credentials behind.
+          await db
+            .update(apiKeys)
+            .set({ isActive: false })
+            .where(and(eq(apiKeys.userId, user.id), eq(apiKeys.isActive, true)));
+
+          // Remove user from Knock (fire-and-forget)
           void deleteKnockUser(user.id);
         }
 

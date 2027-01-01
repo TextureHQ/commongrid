@@ -41,13 +41,35 @@ describe("resolveTier", () => {
 });
 
 describe("rateLimitIdentifier", () => {
-  it("buckets validated keys by api key id", () => {
-    expect(rateLimitIdentifier({ isAuthenticated: true, apiKeyId: "key_abc", ip: "1.2.3.4" })).toBe("auth:key_abc");
+  it("buckets user-owned keys by userId so multiple keys share one tier budget", () => {
+    const keyA = rateLimitIdentifier({
+      isAuthenticated: true,
+      apiKeyId: "key_1",
+      userId: "user_42",
+      ip: "1.2.3.4",
+    });
+    const keyB = rateLimitIdentifier({
+      isAuthenticated: true,
+      apiKeyId: "key_2",
+      userId: "user_42",
+      ip: "5.6.7.8",
+    });
+    expect(keyA).toBe("auth:user:user_42");
+    expect(keyB).toBe("auth:user:user_42");
   });
 
-  it("buckets anonymous callers by IP (never elevates without a key id)", () => {
+  it("buckets server-provisioned keys (without userId) by api key id", () => {
+    expect(rateLimitIdentifier({ isAuthenticated: true, apiKeyId: "key_abc", userId: null, ip: "1.2.3.4" })).toBe(
+      "auth:key:key_abc"
+    );
+    expect(rateLimitIdentifier({ isAuthenticated: true, apiKeyId: "key_abc", ip: "1.2.3.4" })).toBe("auth:key:key_abc");
+  });
+
+  it("buckets anonymous callers by IP (never elevates without a userId or keyId)", () => {
     expect(rateLimitIdentifier({ isAuthenticated: false, apiKeyId: null, ip: "1.2.3.4" })).toBe("ip:1.2.3.4");
-    expect(rateLimitIdentifier({ isAuthenticated: true, apiKeyId: null, ip: "1.2.3.4" })).toBe("ip:1.2.3.4");
+    expect(rateLimitIdentifier({ isAuthenticated: true, apiKeyId: null, userId: null, ip: "1.2.3.4" })).toBe(
+      "ip:1.2.3.4"
+    );
   });
 });
 
@@ -208,8 +230,8 @@ describe("checkRateLimit enforcement (in-process fallback)", () => {
 
   it("browser hints never override write, keyed or bulk-request tiers", async () => {
     expect((await checkRateLimit("ip:b", false, true, false, undefined, true)).tier).toBe("write");
-    expect((await checkRateLimit("auth:b", true, false, false, "registered", true)).tier).toBe("registered");
-    expect((await checkRateLimit("auth:c", true, false, true, "bulk", true)).tier).toBe("bulk");
+    expect((await checkRateLimit("auth:user:b", true, false, false, "registered", true)).tier).toBe("registered");
+    expect((await checkRateLimit("auth:user:c", true, false, true, "bulk", true)).tier).toBe("bulk");
     expect((await checkRateLimit("ip:b", false, false, true, undefined, true)).tier).toBe("anonymous");
   });
 
@@ -223,10 +245,25 @@ describe("checkRateLimit enforcement (in-process fallback)", () => {
   });
 
   it("returns registered hourly budget for authenticated callers", async () => {
-    const result = await checkRateLimit("auth:key_1", true, false, false, "registered");
+    const result = await checkRateLimit("auth:user:user_1", true, false, false, "registered");
     expect(result.success).toBe(true);
     expect(result.tier).toBe("registered");
     expect(result.limit).toBe(TIER_LIMITS.registered.limit);
+  });
+
+  it("shares one registered burst budget across multiple keys belonging to the same user", async () => {
+    const idKey1 = rateLimitIdentifier({ isAuthenticated: true, apiKeyId: "k1", userId: "u_shared", ip: "1.1.1.1" });
+    const idKey2 = rateLimitIdentifier({ isAuthenticated: true, apiKeyId: "k2", userId: "u_shared", ip: "2.2.2.2" });
+
+    for (let i = 0; i < BURST_LIMITS.registered.limit; i++) {
+      const id = i % 2 === 0 ? idKey1 : idKey2;
+      const ok = await checkRateLimit(id, true, false, false, "registered");
+      expect(ok.success).toBe(true);
+    }
+
+    const blocked = await checkRateLimit(idKey2, true, false, false, "registered");
+    expect(blocked.success).toBe(false);
+    expect(blocked.limit).toBe(BURST_LIMITS.registered.limit);
   });
 
   it("anonymous has no burst — rapid fire reaches the hourly ceiling", async () => {
@@ -270,7 +307,7 @@ describe("checkRateLimit enforcement (in-process fallback)", () => {
     expect(Number(response.headers.get("Retry-After"))).toBeGreaterThan(0);
   });
 
-  it("isolates counters: auth key bucket ≠ IP bucket", async () => {
+  it("isolates counters: auth user bucket ≠ IP bucket", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
 
@@ -283,24 +320,24 @@ describe("checkRateLimit enforcement (in-process fallback)", () => {
     expect(anonBlocked.success).toBe(false);
 
     // Same wall clock, different identity → registered still allowed.
-    const registered = await checkRateLimit("auth:key_ok", true, false, false, "registered");
+    const registered = await checkRateLimit("auth:user:user_ok", true, false, false, "registered");
     expect(registered.success).toBe(true);
     expect(registered.tier).toBe("registered");
     expect(registered.limit).toBe(TIER_LIMITS.registered.limit);
   });
 
-  it("isolates counters across distinct API keys", async () => {
-    const a = await checkRateLimit("auth:key_a", true, false, false, "registered");
-    const b = await checkRateLimit("auth:key_b", true, false, false, "registered");
+  it("isolates counters across distinct users", async () => {
+    const a = await checkRateLimit("auth:user:user_a", true, false, false, "registered");
+    const b = await checkRateLimit("auth:user:user_b", true, false, false, "registered");
     expect(a.success).toBe(true);
     expect(b.success).toBe(true);
-    // Each key has its own remaining count (independent buckets).
+    // Each user has their own remaining count (independent buckets).
     expect(a.remaining).toBe(TIER_LIMITS.registered.limit - 1);
     expect(b.remaining).toBe(TIER_LIMITS.registered.limit - 1);
   });
 
   it("trips registered burst (100/min) before the hourly ceiling", async () => {
-    const id = "auth:key_reg_burst";
+    const id = "auth:user:user_reg_burst";
     for (let i = 0; i < BURST_LIMITS.registered.limit; i++) {
       const ok = await checkRateLimit(id, true, false, false, "registered");
       expect(ok.success).toBe(true);
@@ -318,7 +355,7 @@ describe("checkRateLimit enforcement (in-process fallback)", () => {
   });
 
   it("returns bulk hourly budget for bulk-tier keys", async () => {
-    const result = await checkRateLimit("auth:key_bulk", true, false, false, "bulk");
+    const result = await checkRateLimit("auth:key:key_bulk", true, false, false, "bulk");
     expect(result.success).toBe(true);
     expect(result.tier).toBe("bulk");
     expect(result.limit).toBe(TIER_LIMITS.bulk.limit);
@@ -329,7 +366,7 @@ describe("checkRateLimit enforcement (in-process fallback)", () => {
     // Burst 500/min caps sustained throughput at ~30k/hr, below the 50k hourly
     // budget, so bulk enforcement is exercised via burst (hourly cannot trip
     // while burst is respected).
-    const id = "auth:key_bulk_burst";
+    const id = "auth:key:key_bulk_burst";
     for (let i = 0; i < BURST_LIMITS.bulk.limit; i++) {
       const ok = await checkRateLimit(id, true, false, false, "bulk");
       expect(ok.success).toBe(true);
@@ -347,8 +384,8 @@ describe("checkRateLimit enforcement (in-process fallback)", () => {
   });
 
   it("keeps bulk and registered key buckets independent", async () => {
-    const bulk = await checkRateLimit("auth:key_bulk_iso", true, false, false, "bulk");
-    const registered = await checkRateLimit("auth:key_reg_iso", true, false, false, "registered");
+    const bulk = await checkRateLimit("auth:key:key_bulk_iso", true, false, false, "bulk");
+    const registered = await checkRateLimit("auth:user:user_reg_iso", true, false, false, "registered");
     expect(bulk.success).toBe(true);
     expect(registered.success).toBe(true);
     expect(bulk.limit).toBe(TIER_LIMITS.bulk.limit);

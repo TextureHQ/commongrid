@@ -9,6 +9,7 @@
  */
 
 import { and, eq, lt, sql } from "drizzle-orm";
+import { verifyCronAuth } from "@/lib/api/cron-auth";
 import { getDb } from "@/lib/db/client";
 import { notifications } from "@/lib/db/schema";
 import { isKnockConfigured } from "@/lib/knock/client";
@@ -27,7 +28,10 @@ const MAX_ATTEMPTS = 3;
 // Keep in sync with the `crons` entry in vercel.json.
 const SCHEDULE = "*/30 * * * *";
 
-export async function GET() {
+export async function GET(request: Request) {
+  const unauthorized = verifyCronAuth(request);
+  if (unauthorized) return unauthorized;
+
   return withCronMonitor(
     { slug: "cron-notification-retry", schedule: SCHEDULE, checkinMarginMinutes: 15, maxRuntimeMinutes: 10 },
     runNotificationRetry
